@@ -1,0 +1,3323 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>ぜんぜん まんぞく しない おきゃくさん</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #1d1226;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================
+  // Deterministic PRNG (mulberry32)
+  // =========================================================
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function() {
+      a |= 0;
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rng = mulberry32(20261220);
+  const bgRng = mulberry32(334455);
+  const rand = (min, max) => min + rng() * (max - min);
+  const randInt = (min, max) => Math.floor(rand(min, max + 1));
+  const clamp = (v, lo, hi) => v < lo ? lo : (v > hi ? hi : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+
+  // =========================================================
+  // Canvas & Logical Coordinate Setup (iPad Pro Landscape)
+  // =========================================================
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = 1280;
+  const H = 860;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+
+  function resize() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const cw = window.innerWidth;
+    const ch = window.innerHeight;
+    canvas.width = Math.floor(cw * dpr);
+    canvas.height = Math.floor(ch * dpr);
+    const sx = canvas.width / W;
+    const sy = canvas.height / H;
+    viewScale = Math.min(sx, sy);
+    viewOffsetX = (canvas.width - W * viewScale) * 0.5;
+    viewOffsetY = (canvas.height - H * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function rr(c, x, y, w, h, r) {
+    const rad = Math.max(0, Math.min(r, Math.min(w, h) * 0.5));
+    c.beginPath();
+    c.moveTo(x + rad, y);
+    c.arcTo(x + w, y, x + w, y + h, rad);
+    c.arcTo(x + w, y + h, x, y + h, rad);
+    c.arcTo(x, y + h, x, y, rad);
+    c.arcTo(x, y, x + w, y, rad);
+    c.closePath();
+  }
+
+  // =========================================================
+  // Procedural WebAudio Engine (Gentle Volume, Zero External)
+  // =========================================================
+  const SFX = (() => {
+    let ac = null;
+    let master = null;
+
+    function unlock() {
+      if (!ac) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        ac = new AudioCtx();
+        master = ac.createGain();
+        master.gain.value = 0.13;
+        master.connect(ac.destination);
+      }
+      if (ac && ac.state === 'suspended') {
+        ac.resume();
+      }
+    }
+
+    function tone(freq, endFreq, dur, type = 'sine', vol = 0.34, delay = 0) {
+      if (!ac) return;
+      const t0 = ac.currentTime + delay;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(40, freq), t0);
+      if (endFreq && endFreq !== freq) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), t0 + dur);
+      }
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(vol, t0 + Math.min(0.02, dur * 0.25));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      osc.connect(g);
+      g.connect(master);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    }
+
+    return {
+      unlock,
+      pick() { tone(390, 640, 0.11, 'sine', 0.35); },
+      mutate() {
+        tone(440, 900, 0.13, 'triangle', 0.28, 0);
+        tone(680, 1020, 0.12, 'sine', 0.24, 0.06);
+        tone(900, 1280, 0.13, 'sine', 0.19, 0.12);
+      },
+      rejectVoice(custType) {
+        switch (custType % 8) {
+          case 0:
+            tone(720, 500, 0.13, 'triangle', 0.30, 0);
+            tone(630, 410, 0.17, 'triangle', 0.28, 0.11);
+            break;
+          case 1:
+            tone(195, 130, 0.15, 'sawtooth', 0.20, 0);
+            tone(225, 140, 0.19, 'triangle', 0.26, 0.12);
+            break;
+          case 2:
+            tone(310, 235, 0.13, 'sawtooth', 0.19, 0);
+            tone(345, 205, 0.17, 'sawtooth', 0.21, 0.11);
+            break;
+          case 3:
+            tone(780, 980, 0.09, 'sine', 0.25, 0);
+            tone(840, 550, 0.14, 'triangle', 0.25, 0.09);
+            break;
+          case 4:
+            tone(520, 520, 0.07, 'square', 0.15, 0);
+            tone(340, 340, 0.08, 'square', 0.15, 0.08);
+            tone(260, 260, 0.09, 'square', 0.14, 0.16);
+            break;
+          case 5:
+            tone(360, 285, 0.14, 'sine', 0.32, 0);
+            tone(335, 255, 0.17, 'sine', 0.30, 0.14);
+            break;
+          case 6:
+            tone(610, 1050, 0.10, 'sine', 0.25, 0);
+            tone(1020, 480, 0.13, 'sine', 0.25, 0.09);
+            break;
+          default:
+            tone(540, 660, 0.15, 'sine', 0.24, 0);
+            tone(640, 430, 0.19, 'sine', 0.23, 0.13);
+            break;
+        }
+      },
+      impact(pitch = 1) { tone(185 * pitch, 85 * pitch, 0.09, 'triangle', 0.25); },
+      shelfCrash() {
+        for (let i = 0; i < 4; i++) {
+          tone(350 - i * 44, 140, 0.11, 'triangle', 0.21, i * 0.042);
+        }
+      },
+      combo(step) {
+        const notes = [523.25, 587.33, 659.25, 783.99, 880, 1046.5];
+        const f = notes[Math.min(notes.length - 1, step)];
+        tone(f, f * 1.02, 0.17, 'triangle', 0.29, 0);
+        tone(f * 1.5, f * 1.52, 0.15, 'sine', 0.17, 0.05);
+      },
+      buriedFanfare() {
+        const seq = [523.25, 659.25, 783.99, 1046.5];
+        seq.forEach((f, i) => {
+          tone(f, f, 0.21, 'triangle', 0.27, i * 0.075);
+          tone(f * 0.5, f * 0.5, 0.21, 'sine', 0.17, i * 0.075);
+        });
+      },
+      bell() {
+        tone(1180, 1175, 0.30, 'sine', 0.24, 0);
+        tone(1760, 1750, 0.22, 'sine', 0.14, 0.04);
+      },
+      phaseChime() {
+        tone(659.25, 662, 0.22, 'sine', 0.2, 0);
+        tone(880, 884, 0.26, 'sine', 0.2, 0.09);
+      },
+      register() {
+        tone(980, 980, 0.08, 'triangle', 0.23, 0);
+        tone(1320, 1320, 0.21, 'sine', 0.25, 0.07);
+      },
+      squeak() {
+        tone(690, 970, 0.09, 'sine', 0.23, 0);
+        tone(970, 720, 0.09, 'sine', 0.21, 0.08);
+      }
+    };
+  })();
+
+  // =========================================================
+  // Constants: 24 Items, 8 Customers, 10 Mutations, 4 Fast Phases
+  // =========================================================
+  const ITEM_TYPE_COUNT = 24;
+  const CUSTOMER_TYPE_COUNT = 8;
+
+  const MUT = {
+    GIANT: 0,       // もっと大きいの
+    TINY: 1,        // もっと小さいの
+    STRIPED: 2,     // しましまの
+    UPSIDE_DOWN: 3, // 逆さまの
+    POLKA: 4,       // みずたまの
+    GOLD: 5,        // キラキラ黄金の
+    RAINBOW: 6,     // にじいろの
+    JELLY: 7,       // ぷるぷるゼリーの
+    WINGED: 8,      // 羽がはえた
+    TRIPLE: 9       // 3つ重ねの
+  };
+  const ALL_MUTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+  function createEmptyMuts() {
+    return {
+      size: 0,      // 0: normal, 1: GIANT, 2: TINY
+      pattern: 0,   // 0: normal, 1: STRIPED, 2: POLKA, 3: GOLD, 4: RAINBOW
+      upsideDown: false,
+      jelly: false,
+      winged: false,
+      triple: false
+    };
+  }
+
+  function cloneMuts(m) {
+    return {
+      size: m.size,
+      pattern: m.pattern,
+      upsideDown: m.upsideDown,
+      jelly: m.jelly,
+      winged: m.winged,
+      triple: m.triple
+    };
+  }
+
+  function sameMuts(a, b) {
+    return a.size === b.size &&
+      a.pattern === b.pattern &&
+      a.upsideDown === b.upsideDown &&
+      a.jelly === b.jelly &&
+      a.winged === b.winged &&
+      a.triple === b.triple;
+  }
+
+  function mutsToBadgeList(m) {
+    const list = [];
+    if (m.size === 1) list.push(MUT.GIANT);
+    if (m.size === 2) list.push(MUT.TINY);
+    if (m.pattern === 1) list.push(MUT.STRIPED);
+    if (m.pattern === 2) list.push(MUT.POLKA);
+    if (m.pattern === 3) list.push(MUT.GOLD);
+    if (m.pattern === 4) list.push(MUT.RAINBOW);
+    if (m.upsideDown) list.push(MUT.UPSIDE_DOWN);
+    if (m.jelly) list.push(MUT.JELLY);
+    if (m.winged) list.push(MUT.WINGED);
+    if (m.triple) list.push(MUT.TRIPLE);
+    return list;
+  }
+
+  function applyMutId(m, mutId) {
+    switch (mutId) {
+      case MUT.GIANT: m.size = 1; break;
+      case MUT.TINY: m.size = 2; break;
+      case MUT.STRIPED: m.pattern = 1; break;
+      case MUT.UPSIDE_DOWN: m.upsideDown = true; break;
+      case MUT.POLKA: m.pattern = 2; break;
+      case MUT.GOLD: m.pattern = 3; break;
+      case MUT.RAINBOW: m.pattern = 4; break;
+      case MUT.JELLY: m.jelly = true; break;
+      case MUT.WINGED: m.winged = true; break;
+      case MUT.TRIPLE: m.triple = true; break;
+    }
+  }
+
+  // Dramatic, unmistakable mutation shifts every single time!
+  function generateMutSet(count, prevMuts) {
+    const m = createEmptyMuts();
+    const pool = ALL_MUTS.slice();
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
+    }
+    const targetCount = clamp(count, 1, 4);
+    for (let i = 0; i < pool.length; i++) {
+      applyMutId(m, pool[i]);
+      if (mutsToBadgeList(m).length >= targetCount) break;
+    }
+    if (prevMuts && sameMuts(m, prevMuts)) {
+      m.upsideDown = !prevMuts.upsideDown;
+      m.pattern = ((prevMuts.pattern + 1) % 4) + 1;
+    }
+    return m;
+  }
+
+  // =========================================================
+  // 24 Base Item Vector Illustrations (Bold & Clear for 5yo)
+  // =========================================================
+  function drawBaseItem(c, type, r) {
+    c.save();
+    c.lineJoin = 'round';
+    c.lineCap = 'round';
+    const lw = Math.max(2.4, r * 0.095);
+    c.lineWidth = lw;
+    const strokeCol = '#341d10';
+    c.strokeStyle = strokeCol;
+
+    switch (type % 24) {
+      case 0: { // Teapot
+        c.fillStyle = '#48cae4';
+        c.beginPath();
+        c.moveTo(r * 0.45, -r * 0.1);
+        c.quadraticCurveTo(r * 0.96, -r * 0.45, r * 0.86, -r * 0.56);
+        c.quadraticCurveTo(r * 0.65, -r * 0.55, r * 0.35, r * 0.2);
+        c.fill(); c.stroke();
+        c.beginPath();
+        c.arc(-r * 0.52, -r * 0.02, r * 0.28, Math.PI * 0.5, Math.PI * 1.5);
+        c.stroke();
+        c.fillStyle = '#7be0f7';
+        c.beginPath();
+        c.ellipse(0, r * 0.08, r * 0.58, r * 0.48, 0, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ffd166';
+        c.beginPath();
+        c.ellipse(0, -r * 0.38, r * 0.32, r * 0.13, 0, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.beginPath();
+        c.arc(0, -r * 0.52, r * 0.11, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        break;
+      }
+      case 1: { // Royal Cushion
+        c.fillStyle = '#ffd166';
+        [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sy]) => {
+          c.beginPath();
+          c.arc(sx * r * 0.64, sy * r * 0.5, r * 0.16, 0, Math.PI * 2);
+          c.fill(); c.stroke();
+        });
+        c.fillStyle = '#e63963';
+        rr(c, -r * 0.64, -r * 0.48, r * 1.28, r * 0.96, r * 0.26);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ff8fab';
+        c.beginPath();
+        c.arc(0, 0, r * 0.18, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        break;
+      }
+      case 2: { // Rubber Duck
+        c.fillStyle = '#ffd43b';
+        c.beginPath();
+        c.ellipse(r * 0.06, r * 0.24, r * 0.64, r * 0.44, 0, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.beginPath();
+        c.arc(-r * 0.22, -r * 0.24, r * 0.36, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ff7b29';
+        c.beginPath();
+        c.ellipse(-r * 0.62, -r * 0.2, r * 0.22, r * 0.12, -0.1, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = '#f5b700';
+        c.beginPath();
+        c.ellipse(r * 0.12, r * 0.24, r * 0.3, r * 0.19, -0.2, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = '#2b1a10';
+        c.beginPath();
+        c.arc(-r * 0.32, -r * 0.3, r * 0.075, 0, Math.PI * 2);
+        c.fill();
+        break;
+      }
+      case 3: { // Magic Potion
+        c.fillStyle = '#c98a5b';
+        rr(c, -r * 0.2, -r * 0.8, r * 0.4, r * 0.25, r * 0.06);
+        c.fill(); c.stroke();
+        c.fillStyle = '#e0f7ff';
+        rr(c, -r * 0.26, -r * 0.56, r * 0.52, r * 0.24, r * 0.06);
+        c.fill(); c.stroke();
+        c.beginPath();
+        c.arc(0, r * 0.16, r * 0.58, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = '#b544ff';
+        c.beginPath();
+        c.arc(0, r * 0.19, r * 0.46, 0.12, Math.PI - 0.12);
+        c.closePath();
+        c.fill();
+        break;
+      }
+      case 4: { // Alarm Clock
+        c.fillStyle = '#ffd166';
+        [-1, 1].forEach(s => {
+          c.beginPath();
+          c.arc(s * r * 0.46, -r * 0.52, r * 0.23, Math.PI * 0.85, Math.PI * 2.15);
+          c.fill(); c.stroke();
+        });
+        c.fillStyle = '#ff595e';
+        c.beginPath();
+        c.arc(0, r * 0.08, r * 0.58, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = '#fff9ec';
+        c.beginPath();
+        c.arc(0, r * 0.08, r * 0.42, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.beginPath();
+        c.moveTo(0, r * 0.08); c.lineTo(0, -r * 0.19);
+        c.moveTo(0, r * 0.08); c.lineTo(r * 0.22, r * 0.08);
+        c.stroke();
+        break;
+      }
+      case 5: { // Umbrella
+        c.strokeStyle = '#9c5a2e';
+        c.lineWidth = lw * 1.45;
+        c.beginPath();
+        c.moveTo(0, -r * 0.66);
+        c.lineTo(0, r * 0.56);
+        c.arc(-r * 0.15, r * 0.56, r * 0.15, 0, Math.PI);
+        c.stroke();
+        c.lineWidth = lw;
+        c.strokeStyle = strokeCol;
+        c.fillStyle = '#ff6b9d';
+        c.beginPath();
+        c.arc(0, -r * 0.04, r * 0.7, Math.PI, 0);
+        c.closePath();
+        c.fill(); c.stroke();
+        break;
+      }
+      case 6: { // Guitar
+        c.fillStyle = '#7c4722';
+        rr(c, -r * 0.12, -r * 0.82, r * 0.24, r * 0.62, r * 0.05);
+        c.fill(); c.stroke();
+        c.fillStyle = '#f4973e';
+        c.beginPath();
+        c.arc(0, -r * 0.08, r * 0.36, 0, Math.PI * 2);
+        c.arc(0, r * 0.34, r * 0.48, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = '#4a2511';
+        c.beginPath();
+        c.arc(0, r * 0.12, r * 0.17, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        break;
+      }
+      case 7: { // Layered Cake
+        c.fillStyle = '#ff9aa2';
+        rr(c, -r * 0.64, -r * 0.18, r * 1.28, r * 0.76, r * 0.14);
+        c.fill(); c.stroke();
+        c.fillStyle = '#fff8f0';
+        rr(c, -r * 0.66, -r * 0.24, r * 1.32, r * 0.34, r * 0.14);
+        c.fill(); c.stroke();
+        c.fillStyle = '#e63946';
+        c.beginPath();
+        c.arc(0, -r * 0.44, r * 0.2, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        break;
+      }
+      case 8: { // Potted Cactus
+        c.fillStyle = '#40c057';
+        rr(c, -r * 0.25, -r * 0.58, r * 0.5, r * 0.82, r * 0.22);
+        c.fill(); c.stroke();
+        rr(c, -r * 0.56, -r * 0.34, r * 0.3, r * 0.38, r * 0.12);
+        c.fill(); c.stroke();
+        rr(c, r * 0.26, -r * 0.42, r * 0.3, r * 0.38, r * 0.12);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ff6b9d';
+        c.beginPath();
+        c.arc(0, -r * 0.68, r * 0.16, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = '#e07a48';
+        c.beginPath();
+        c.moveTo(-r * 0.44, r * 0.14);
+        c.lineTo(r * 0.44, r * 0.14);
+        c.lineTo(r * 0.34, r * 0.68);
+        c.lineTo(-r * 0.34, r * 0.68);
+        c.closePath();
+        c.fill(); c.stroke();
+        break;
+      }
+      case 9: { // Teddy Bear
+        c.fillStyle = '#c47f45';
+        [-1, 1].forEach(s => {
+          c.beginPath();
+          c.arc(s * r * 0.4, -r * 0.46, r * 0.21, 0, Math.PI * 2);
+          c.fill(); c.stroke();
+        });
+        c.beginPath();
+        c.ellipse(0, r * 0.32, r * 0.46, r * 0.4, 0, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.beginPath();
+        c.arc(0, -r * 0.18, r * 0.4, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ffe5c8';
+        c.beginPath();
+        c.ellipse(0, -r * 0.1, r * 0.19, r * 0.15, 0, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#2b1a10';
+        c.beginPath();
+        c.arc(-r * 0.15, -r * 0.24, r * 0.06, 0, Math.PI * 2);
+        c.arc(r * 0.15, -r * 0.24, r * 0.06, 0, Math.PI * 2);
+        c.arc(0, -r * 0.12, r * 0.065, 0, Math.PI * 2);
+        c.fill();
+        break;
+      }
+      case 10: { // Crystal Ball
+        c.fillStyle = '#e0a938';
+        rr(c, -r * 0.46, r * 0.34, r * 0.92, r * 0.32, r * 0.1);
+        c.fill(); c.stroke();
+        c.fillStyle = '#64dfdf';
+        c.beginPath();
+        c.arc(0, -r * 0.08, r * 0.54, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = 'rgba(255,255,255,0.7)';
+        c.beginPath();
+        c.arc(-r * 0.18, -r * 0.24, r * 0.15, 0, Math.PI * 2);
+        c.fill();
+        break;
+      }
+      case 11: { // Rainboot
+        c.fillStyle = '#ef476f';
+        c.beginPath();
+        c.moveTo(-r * 0.36, -r * 0.64);
+        c.lineTo(r * 0.18, -r * 0.64);
+        c.lineTo(r * 0.18, r * 0.12);
+        c.quadraticCurveTo(r * 0.68, r * 0.16, r * 0.64, r * 0.56);
+        c.lineTo(-r * 0.4, r * 0.56);
+        c.closePath();
+        c.fill(); c.stroke();
+        c.fillStyle = '#ffd166';
+        rr(c, -r * 0.42, r * 0.46, r * 1.08, r * 0.17, r * 0.06);
+        c.fill(); c.stroke();
+        break;
+      }
+      case 12: { // Frying Pan + Egg
+        c.fillStyle = '#495057';
+        rr(c, r * 0.3, -r * 0.1, r * 0.58, r * 0.19, r * 0.08);
+        c.fill(); c.stroke();
+        c.beginPath();
+        c.arc(-r * 0.1, 0, r * 0.56, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ffffff';
+        c.beginPath();
+        c.ellipse(-r * 0.1, r * 0.02, r * 0.38, r * 0.32, 0.2, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#ffb703';
+        c.beginPath();
+        c.arc(-r * 0.08, 0, r * 0.17, 0, Math.PI * 2);
+        c.fill();
+        break;
+      }
+      case 13: { // Top Hat
+        c.fillStyle = '#483d73';
+        rr(c, -r * 0.44, -r * 0.62, r * 0.88, r * 0.96, r * 0.08);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ff4d6d';
+        rr(c, -r * 0.44, r * 0.08, r * 0.88, r * 0.23, r * 0.02);
+        c.fill(); c.stroke();
+        c.fillStyle = '#483d73';
+        c.beginPath();
+        c.ellipse(0, r * 0.34, r * 0.74, r * 0.19, 0, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        break;
+      }
+      case 14: { // Toy Train
+        c.fillStyle = '#3a86ff';
+        rr(c, -r * 0.62, -r * 0.1, r * 1.18, r * 0.5, r * 0.1);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ffbe0b';
+        rr(c, -r * 0.6, -r * 0.55, r * 0.56, r * 0.47, r * 0.08);
+        c.fill(); c.stroke();
+        c.fillStyle = '#fb5607';
+        rr(c, r * 0.18, -r * 0.48, r * 0.24, r * 0.4, r * 0.05);
+        c.fill(); c.stroke();
+        c.fillStyle = '#e63946';
+        [-0.36, 0.28].forEach(wx => {
+          c.beginPath();
+          c.arc(r * wx, r * 0.46, r * 0.21, 0, Math.PI * 2);
+          c.fill(); c.stroke();
+        });
+        break;
+      }
+      case 15: { // Watermelon Slice
+        c.fillStyle = '#2b9348';
+        c.beginPath();
+        c.arc(0, -r * 0.18, r * 0.7, 0, Math.PI);
+        c.closePath();
+        c.fill(); c.stroke();
+        c.fillStyle = '#ff4d6d';
+        c.beginPath();
+        c.arc(0, -r * 0.18, r * 0.56, 0.06, Math.PI - 0.06);
+        c.closePath();
+        c.fill();
+        c.fillStyle = '#2b1a10';
+        [[-0.22, 0.04], [0, 0.15], [0.22, 0.04]].forEach(([sx, sy]) => {
+          c.beginPath();
+          c.arc(r * sx, r * sy, r * 0.055, 0, Math.PI * 2);
+          c.fill();
+        });
+        break;
+      }
+      case 16: { // Gramophone
+        c.fillStyle = '#9c5a2e';
+        rr(c, -r * 0.52, r * 0.24, r * 1.04, r * 0.4, r * 0.08);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ffd166';
+        c.beginPath();
+        c.moveTo(r * 0.16, r * 0.24);
+        c.quadraticCurveTo(r * 0.46, -r * 0.15, -r * 0.25, -r * 0.38);
+        c.lineTo(-r * 0.46, -r * 0.68);
+        c.lineTo(-r * 0.54, r * 0.04);
+        c.closePath();
+        c.fill(); c.stroke();
+        c.fillStyle = '#e09f3e';
+        c.beginPath();
+        c.ellipse(-r * 0.5, -r * 0.32, r * 0.17, r * 0.38, -0.1, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        break;
+      }
+      case 17: { // Treasure Chest
+        c.fillStyle = '#ad5d26';
+        rr(c, -r * 0.62, -r * 0.4, r * 1.24, r * 0.9, r * 0.16);
+        c.fill(); c.stroke();
+        c.fillStyle = '#f4a261';
+        rr(c, -r * 0.62, -r * 0.02, r * 1.24, r * 0.17, r * 0.02);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ffd166';
+        rr(c, -r * 0.15, -r * 0.11, r * 0.3, r * 0.32, r * 0.06);
+        c.fill(); c.stroke();
+        break;
+      }
+      case 18: { // Lantern
+        c.strokeStyle = strokeCol;
+        c.beginPath();
+        c.arc(0, -r * 0.55, r * 0.21, Math.PI, 0);
+        c.stroke();
+        c.fillStyle = '#fff3b0';
+        rr(c, -r * 0.38, -r * 0.35, r * 0.76, r * 0.78, r * 0.14);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ff9f1c';
+        c.beginPath();
+        c.ellipse(0, r * 0.06, r * 0.17, r * 0.25, 0, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#5c677d';
+        rr(c, -r * 0.46, -r * 0.49, r * 0.92, r * 0.19, r * 0.08);
+        c.fill(); c.stroke();
+        rr(c, -r * 0.48, r * 0.39, r * 0.96, r * 0.19, r * 0.08);
+        c.fill(); c.stroke();
+        break;
+      }
+      case 19: { // Teacup on Saucer
+        c.beginPath();
+        c.arc(r * 0.46, -r * 0.04, r * 0.21, -Math.PI * 0.5, Math.PI * 0.5);
+        c.stroke();
+        c.fillStyle = '#ffb3c6';
+        c.beginPath();
+        c.arc(0, -r * 0.18, r * 0.5, 0, Math.PI);
+        c.closePath();
+        c.fill(); c.stroke();
+        c.fillStyle = '#ff8fab';
+        c.beginPath();
+        c.ellipse(0, r * 0.36, r * 0.68, r * 0.16, 0, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        break;
+      }
+      case 20: { // Watering Can
+        c.fillStyle = '#70e000';
+        c.beginPath();
+        c.moveTo(r * 0.28, r * 0.12);
+        c.lineTo(r * 0.74, -r * 0.33);
+        c.lineTo(r * 0.6, -r * 0.45);
+        c.lineTo(r * 0.18, -r * 0.06);
+        c.closePath();
+        c.fill(); c.stroke();
+        c.beginPath();
+        c.arc(-r * 0.14, -r * 0.31, r * 0.31, Math.PI * 0.8, Math.PI * 2.1);
+        c.stroke();
+        rr(c, -r * 0.54, -r * 0.24, r * 0.8, r * 0.76, r * 0.14);
+        c.fill(); c.stroke();
+        break;
+      }
+      case 21: { // Magic Broom
+        c.fillStyle = '#8d5524';
+        rr(c, -r * 0.11, -r * 0.8, r * 0.22, r * 0.94, r * 0.08);
+        c.fill(); c.stroke();
+        c.fillStyle = '#f4c430';
+        c.beginPath();
+        c.moveTo(-r * 0.22, r * 0.04);
+        c.lineTo(r * 0.22, r * 0.04);
+        c.lineTo(r * 0.5, r * 0.72);
+        c.lineTo(-r * 0.5, r * 0.72);
+        c.closePath();
+        c.fill(); c.stroke();
+        c.fillStyle = '#e63946';
+        rr(c, -r * 0.26, r * 0.0, r * 0.52, r * 0.15, r * 0.06);
+        c.fill(); c.stroke();
+        break;
+      }
+      case 22: { // Iced Donut
+        c.fillStyle = '#e6a15c';
+        c.beginPath();
+        c.arc(0, 0, r * 0.62, 0, Math.PI * 2);
+        c.arc(0, 0, r * 0.22, 0, Math.PI * 2, true);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ff5d9e';
+        c.beginPath();
+        c.arc(0, 0, r * 0.52, 0, Math.PI * 2);
+        c.arc(0, 0, r * 0.23, 0, Math.PI * 2, true);
+        c.fill();
+        c.fillStyle = '#fff';
+        [[-0.3, -0.2], [0.28, -0.22], [0.32, 0.2], [-0.28, 0.24]].forEach(([sx, sy]) => {
+          c.beginPath();
+          c.arc(r * sx, r * sy, r * 0.06, 0, Math.PI * 2);
+          c.fill();
+        });
+        break;
+      }
+      default: { // Snowglobe
+        c.fillStyle = '#a8dadc';
+        c.beginPath();
+        c.arc(0, -r * 0.06, r * 0.54, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = '#2a9d8f';
+        c.beginPath();
+        c.moveTo(0, -r * 0.44);
+        c.lineTo(r * 0.26, r * 0.16);
+        c.lineTo(-r * 0.26, r * 0.16);
+        c.closePath();
+        c.fill(); c.stroke();
+        c.fillStyle = '#ffffff';
+        [[-0.24, -0.2], [0.22, -0.26], [-0.15, 0.05], [0.25, 0.0]].forEach(([sx, sy]) => {
+          c.beginPath();
+          c.arc(r * sx, r * sy, r * 0.05, 0, Math.PI * 2);
+          c.fill();
+        });
+        c.fillStyle = '#7f4f24';
+        rr(c, -r * 0.48, r * 0.3, r * 0.96, r * 0.3, r * 0.1);
+        c.fill(); c.stroke();
+        break;
+      }
+    }
+    c.restore();
+  }
+
+  // =========================================================
+  // Cached Surface-Pattern Sprite Engine
+  // =========================================================
+  const spriteCache = new Map();
+  const SPRITE_SZ = 152;
+  const SPRITE_BASE_R = 52;
+
+  function getPatternedSprite(type, pattern) {
+    const key = `${type}_${pattern}`;
+    if (spriteCache.has(key)) return spriteCache.get(key);
+    if (spriteCache.size > 160) {
+      spriteCache.delete(spriteCache.keys().next().value);
+    }
+    const oc = document.createElement('canvas');
+    oc.width = SPRITE_SZ;
+    oc.height = SPRITE_SZ;
+    const ox = oc.getContext('2d');
+    ox.translate(SPRITE_SZ * 0.5, SPRITE_SZ * 0.5);
+    drawBaseItem(ox, type, SPRITE_BASE_R);
+
+    if (pattern > 0) {
+      ox.save();
+      ox.globalCompositeOperation = 'source-atop';
+      if (pattern === 1) {
+        ox.rotate(-0.55);
+        for (let x = -100; x < 100; x += 18) {
+          ox.fillStyle = Math.floor((x + 100) / 18) % 2 === 0 ? 'rgba(255,255,255,0.78)' : 'rgba(255,45,112,0.75)';
+          ox.fillRect(x, -100, 9.5, 200);
+        }
+      } else if (pattern === 2) {
+        const cols = ['#fff100', '#00f5d4', '#ff4d94', '#ffffff'];
+        let idx = 0;
+        for (let py = -60; py <= 60; py += 20) {
+          for (let px = -60; px <= 60; px += 20) {
+            ox.fillStyle = cols[(idx++) % cols.length];
+            ox.beginPath();
+            ox.arc(px + ((py / 20) % 2) * 8, py, 6.4, 0, Math.PI * 2);
+            ox.fill();
+          }
+        }
+      } else if (pattern === 3) {
+        const g = ox.createLinearGradient(-56, -56, 56, 56);
+        g.addColorStop(0, 'rgba(255, 232, 95, 0.88)');
+        g.addColorStop(0.45, 'rgba(255, 253, 210, 0.92)');
+        g.addColorStop(0.75, 'rgba(235, 165, 15, 0.88)');
+        g.addColorStop(1, 'rgba(255, 220, 65, 0.90)');
+        ox.fillStyle = g;
+        ox.fillRect(-76, -76, 152, 152);
+      } else if (pattern === 4) {
+        const rg = ox.createLinearGradient(-52, -52, 52, 52);
+        rg.addColorStop(0.0, 'rgba(255, 59, 92, 0.82)');
+        rg.addColorStop(0.2, 'rgba(255, 159, 28, 0.82)');
+        rg.addColorStop(0.4, 'rgba(255, 230, 40, 0.82)');
+        rg.addColorStop(0.6, 'rgba(46, 213, 115, 0.82)');
+        rg.addColorStop(0.8, 'rgba(56, 173, 255, 0.82)');
+        rg.addColorStop(1.0, 'rgba(181, 68, 255, 0.82)');
+        ox.fillStyle = rg;
+        ox.fillRect(-76, -76, 152, 152);
+      }
+      ox.restore();
+    }
+
+    spriteCache.set(key, oc);
+    return oc;
+  }
+
+  function drawStar(c, x, y, r, pts = 4, col = '#fff8a6') {
+    c.save();
+    c.translate(x, y);
+    c.fillStyle = col;
+    c.beginPath();
+    for (let i = 0; i < pts * 2; i++) {
+      const rad = i % 2 === 0 ? r : r * 0.38;
+      const a = (i * Math.PI) / pts;
+      if (i === 0) c.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      else c.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    }
+    c.closePath();
+    c.fill();
+    c.restore();
+  }
+
+  function drawWing(c, side, r, flap) {
+    c.save();
+    c.scale(side, 1);
+    c.translate(r * 0.46, -r * 0.08);
+    c.rotate(flap);
+    c.fillStyle = '#fffdf7';
+    c.strokeStyle = '#3b2316';
+    c.lineWidth = Math.max(2.0, r * 0.075);
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.quadraticCurveTo(r * 0.68, -r * 0.56, r * 0.88, -r * 0.12);
+    c.quadraticCurveTo(r * 0.70, r * 0.12, r * 0.52, r * 0.08);
+    c.quadraticCurveTo(r * 0.58, r * 0.34, r * 0.26, r * 0.28);
+    c.quadraticCurveTo(r * 0.12, r * 0.24, 0, r * 0.12);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    c.restore();
+  }
+
+  function drawMutatedItem(c, itemType, muts, x, y, baseR, rot, time) {
+    c.save();
+    c.translate(x, y);
+
+    // Keep TINY still clearly recognizable (0.74x of large baseR), GIANT big and bold!
+    let sc = 1;
+    if (muts.size === 1) sc = 1.32;
+    else if (muts.size === 2) sc = 0.74;
+
+    const bob = muts.winged ? Math.sin(time * 7.5 + itemType) * 5.5 : 0;
+    c.translate(0, bob);
+    c.rotate(rot);
+
+    if (muts.winged) {
+      const flap = Math.sin(time * 13 + itemType) * 0.42;
+      drawWing(c, -1, baseR * sc, flap);
+      drawWing(c, 1, baseR * sc, flap);
+    }
+
+    if (muts.jelly) {
+      const sx = 1 + Math.sin(time * 9.5 + itemType) * 0.15;
+      const sy = 1 - Math.sin(time * 9.5 + itemType) * 0.15;
+      c.scale(sx, sy);
+      c.globalAlpha *= 0.9;
+    }
+
+    if (muts.upsideDown) {
+      c.rotate(Math.PI);
+    }
+
+    const sp = getPatternedSprite(itemType, muts.pattern || 0);
+    const count = muts.triple ? 3 : 1;
+    const drawSz = (SPRITE_SZ / SPRITE_BASE_R) * baseR * sc * (muts.triple ? 0.74 : 1);
+
+    for (let k = 0; k < count; k++) {
+      c.save();
+      if (count === 3) {
+        const oy = (1 - k) * (baseR * sc * 0.62);
+        const tilt = Math.sin(time * 5 + k * 1.4) * 0.08 * (k + 1);
+        c.translate(0, oy);
+        c.rotate(tilt);
+      }
+      c.drawImage(sp, -drawSz * 0.5, -drawSz * 0.5, drawSz, drawSz);
+      if (muts.jelly) {
+        c.fillStyle = 'rgba(255,255,255,0.45)';
+        c.beginPath();
+        c.ellipse(-baseR * sc * 0.18, -baseR * sc * 0.2, baseR * sc * 0.22, baseR * sc * 0.1, -0.4, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.restore();
+    }
+
+    if (muts.pattern === 3 || muts.pattern === 4) {
+      const spR = baseR * sc * 0.85;
+      for (let i = 0; i < 3; i++) {
+        const a = time * 2.6 + i * 2.09;
+        const pulse = 0.5 + 0.5 * Math.sin(time * 8 + i * 2);
+        drawStar(c, Math.cos(a) * spR, Math.sin(a) * spR, 4 + pulse * 4, 4, muts.pattern === 3 ? '#fff799' : '#ffffff');
+      }
+    }
+
+    c.restore();
+  }
+
+  // Pictorial Mutation Badges (Zero Text!)
+  function drawMutBadge(c, mutId, x, y, r) {
+    c.save();
+    c.translate(x, y);
+    c.fillStyle = '#fff9ec';
+    c.strokeStyle = '#4a2e1b';
+    c.lineWidth = 2.4;
+    c.beginPath();
+    c.arc(0, 0, r, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+    switch (mutId) {
+      case MUT.GIANT: {
+        c.strokeStyle = '#e63946';
+        c.lineWidth = 2.6;
+        [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5].forEach(a => {
+          c.save();
+          c.rotate(a);
+          c.beginPath();
+          c.moveTo(2, 0); c.lineTo(r * 0.65, 0);
+          c.lineTo(r * 0.42, -r * 0.22);
+          c.moveTo(r * 0.65, 0);
+          c.lineTo(r * 0.42, r * 0.22);
+          c.stroke();
+          c.restore();
+        });
+        break;
+      }
+      case MUT.TINY: {
+        c.strokeStyle = '#3a86ff';
+        c.lineWidth = 2.4;
+        [-1, 1].forEach(s => {
+          c.beginPath();
+          c.moveTo(s * r * 0.68, 0);
+          c.lineTo(s * r * 0.24, 0);
+          c.lineTo(s * r * 0.44, -r * 0.22);
+          c.moveTo(s * r * 0.24, 0);
+          c.lineTo(s * r * 0.44, r * 0.22);
+          c.stroke();
+        });
+        c.fillStyle = '#3a86ff';
+        c.beginPath(); c.arc(0, 0, 2.5, 0, Math.PI * 2); c.fill();
+        break;
+      }
+      case MUT.STRIPED: {
+        c.save();
+        c.beginPath(); c.arc(0, 0, r - 2.5, 0, Math.PI * 2); c.clip();
+        c.rotate(-0.5);
+        for (let sx = -r; sx <= r; sx += 7) {
+          c.fillStyle = Math.floor((sx + r) / 7) % 2 === 0 ? '#ff4d94' : '#ffffff';
+          c.fillRect(sx, -r, 3.8, r * 2);
+        }
+        c.restore();
+        break;
+      }
+      case MUT.UPSIDE_DOWN: {
+        c.strokeStyle = '#8338ec';
+        c.lineWidth = 2.8;
+        c.beginPath();
+        c.arc(0, 0, r * 0.48, -Math.PI * 0.8, Math.PI * 0.4);
+        c.stroke();
+        c.beginPath();
+        c.moveTo(r * 0.15, r * 0.46);
+        c.lineTo(r * 0.48, r * 0.36);
+        c.lineTo(r * 0.32, r * 0.12);
+        c.stroke();
+        break;
+      }
+      case MUT.POLKA: {
+        const pts = [[-0.32, -0.25, '#ff4d94'], [0.3, -0.25, '#00bbf9'], [0, 0.32, '#fee440']];
+        pts.forEach(([px, py, col]) => {
+          c.fillStyle = col;
+          c.beginPath(); c.arc(px * r, py * r, r * 0.24, 0, Math.PI * 2); c.fill();
+        });
+        break;
+      }
+      case MUT.GOLD: {
+        drawStar(c, 0, 0, r * 0.68, 5, '#ffb703');
+        break;
+      }
+      case MUT.RAINBOW: {
+        const cols = ['#ff595e', '#ffca3a', '#8ac926', '#1982c4'];
+        cols.forEach((col, i) => {
+          c.strokeStyle = col;
+          c.lineWidth = 2.3;
+          c.beginPath();
+          c.arc(0, r * 0.32, r * (0.64 - i * 0.13), Math.PI, 0);
+          c.stroke();
+        });
+        break;
+      }
+      case MUT.JELLY: {
+        c.fillStyle = '#4cc9f0';
+        c.beginPath();
+        c.moveTo(-r * 0.46, r * 0.35);
+        c.quadraticCurveTo(-r * 0.36, -r * 0.42, 0, -r * 0.42);
+        c.quadraticCurveTo(r * 0.36, -r * 0.42, r * 0.46, r * 0.35);
+        c.closePath();
+        c.fill();
+        break;
+      }
+      case MUT.WINGED: {
+        drawWing(c, 1, r * 0.68, -0.15);
+        break;
+      }
+      case MUT.TRIPLE: {
+        const cols = ['#ff595e', '#ffca3a', '#3a86ff'];
+        cols.forEach((col, i) => {
+          c.fillStyle = col;
+          rr(c, -r * 0.38, r * (0.2 - i * 0.34), r * 0.76, r * 0.28, 3);
+          c.fill();
+        });
+        break;
+      }
+    }
+    c.restore();
+  }
+
+  // =========================================================
+  // 8 Picky Customers (Expressive Faces + Progressive Burial)
+  // =========================================================
+  function drawCustomerHead(c, type, x, y, sc, expr, time) {
+    c.save();
+    c.translate(x, y);
+    c.scale(sc, sc);
+    c.lineJoin = 'round';
+    c.lineCap = 'round';
+    const stroke = '#341e14';
+    c.strokeStyle = stroke;
+    c.lineWidth = 3.2;
+
+    const blink = (Math.sin(time * 2.1 + type * 1.7) > 0.96);
+    const squishY = expr === 'buried' ? 0.91 + Math.sin(time * 8) * 0.04 : 1;
+    const squishX = expr === 'buried' ? 1.09 - Math.sin(time * 8) * 0.04 : 1;
+    c.scale(squishX, squishY);
+
+    switch (type % 8) {
+      case 0: { // Snobby Persian Cat
+        c.fillStyle = '#fff5eb';
+        [-1, 1].forEach(s => {
+          c.beginPath();
+          c.moveTo(s * 18, -32);
+          c.lineTo(s * 42, -62);
+          c.lineTo(s * 46, -20);
+          c.closePath();
+          c.fill(); c.stroke();
+          c.fillStyle = '#ffb3c6';
+          c.beginPath();
+          c.moveTo(s * 24, -33);
+          c.lineTo(s * 38, -52);
+          c.lineTo(s * 40, -25);
+          c.closePath();
+          c.fill();
+          c.fillStyle = '#fff5eb';
+        });
+        c.beginPath();
+        c.ellipse(0, 0, 48, 38, 0, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.beginPath();
+        c.arc(-38, 8, 16, 0.4, Math.PI * 1.4);
+        c.stroke();
+        c.beginPath();
+        c.arc(38, 8, 16, -Math.PI * 0.4, Math.PI * 0.6);
+        c.stroke();
+        if (expr !== 'buried') {
+          c.fillStyle = '#c1121f';
+          c.beginPath();
+          c.moveTo(0, 38); c.lineTo(-18, 28); c.lineTo(-18, 48); c.closePath();
+          c.moveTo(0, 38); c.lineTo(18, 28); c.lineTo(18, 48); c.closePath();
+          c.fill(); c.stroke();
+        }
+        break;
+      }
+      case 1: { // Fluffy Friendly Monster
+        c.fillStyle = '#ffd166';
+        [-1, 1].forEach(s => {
+          c.beginPath();
+          c.moveTo(s * 24, -34);
+          c.quadraticCurveTo(s * 46, -68, s * 52, -42);
+          c.lineTo(s * 38, -24);
+          c.closePath();
+          c.fill(); c.stroke();
+        });
+        c.fillStyle = '#6c8cff';
+        c.beginPath();
+        for (let i = 0; i < 14; i++) {
+          const a = (i / 14) * Math.PI * 2;
+          const rad = 46 + (i % 2) * 6;
+          const px = Math.cos(a) * rad * 1.08;
+          const py = Math.sin(a) * rad * 0.92;
+          if (i === 0) c.moveTo(px, py);
+          else c.lineTo(px, py);
+        }
+        c.closePath();
+        c.fill(); c.stroke();
+        break;
+      }
+      case 2: { // Pompous King
+        c.fillStyle = '#ffcdb2';
+        c.beginPath();
+        c.arc(0, 2, 43, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.save();
+        if (expr === 'buried') c.rotate(0.24);
+        c.fillStyle = '#ffb703';
+        c.beginPath();
+        c.moveTo(-30, -34);
+        c.lineTo(-34, -64);
+        c.lineTo(-14, -48);
+        c.lineTo(0, -68);
+        c.lineTo(14, -48);
+        c.lineTo(34, -64);
+        c.lineTo(30, -34);
+        c.closePath();
+        c.fill(); c.stroke();
+        c.fillStyle = '#e63946';
+        c.beginPath(); c.arc(0, -45, 5, 0, Math.PI * 2); c.fill();
+        c.restore();
+        break;
+      }
+      case 3: { // Dramatic Witch
+        c.fillStyle = '#b565f7';
+        [-38, 38].forEach(cx => {
+          c.beginPath(); c.arc(cx, 12, 18, 0, Math.PI * 2); c.fill(); c.stroke();
+        });
+        c.fillStyle = '#ffe5d9';
+        c.beginPath(); c.arc(0, 2, 40, 0, Math.PI * 2); c.fill(); c.stroke();
+        c.save();
+        if (expr === 'buried') c.rotate(-0.2);
+        c.fillStyle = '#4a1c6f';
+        c.beginPath();
+        c.moveTo(-34, -26);
+        c.quadraticCurveTo(-4, -84, 18, -76);
+        c.lineTo(34, -26);
+        c.closePath();
+        c.fill(); c.stroke();
+        c.beginPath();
+        c.ellipse(0, -26, 54, 12, 0, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        drawStar(c, 0, -44, 8, 5, '#ffd166');
+        c.restore();
+        break;
+      }
+      case 4: { // Clockwork Butler Robot
+        c.strokeStyle = stroke;
+        c.beginPath(); c.moveTo(0, -40); c.lineTo(0, -58); c.stroke();
+        c.fillStyle = '#ff595e';
+        c.beginPath(); c.arc(0, -63, 7, 0, Math.PI * 2); c.fill(); c.stroke();
+        c.fillStyle = '#8ecae6';
+        rr(c, -42, -38, 84, 76, 18);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ffb703';
+        [-46, 38].forEach(ex => {
+          rr(c, ex, -12, 8, 24, 3);
+          c.fill(); c.stroke();
+        });
+        break;
+      }
+      case 5: { // Grumpy Owl Professor
+        c.fillStyle = '#9c6644';
+        c.beginPath();
+        c.ellipse(0, 2, 45, 42, 0, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.fillStyle = '#ddb892';
+        c.beginPath(); c.arc(-16, -2, 18, 0, Math.PI * 2);
+        c.arc(16, -2, 18, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#7f5539';
+        [-1, 1].forEach(s => {
+          c.beginPath();
+          c.moveTo(s * 4, -18);
+          c.lineTo(s * 38, -36);
+          c.lineTo(s * 32, -16);
+          c.closePath();
+          c.fill(); c.stroke();
+        });
+        break;
+      }
+      case 6: { // Cute Alien Tourist
+        [-18, 18].forEach(ax => {
+          c.beginPath(); c.moveTo(ax, -34); c.lineTo(ax * 1.3, -56); c.stroke();
+          c.fillStyle = '#ff70a6';
+          c.beginPath(); c.arc(ax * 1.3, -60, 7, 0, Math.PI * 2); c.fill(); c.stroke();
+        });
+        c.fillStyle = '#9ef01a';
+        c.beginPath();
+        c.ellipse(0, 2, 44, 38, 0, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        c.strokeStyle = 'rgba(255,255,255,0.75)';
+        c.lineWidth = 3;
+        c.beginPath(); c.arc(0, -2, 52, Math.PI * 0.85, Math.PI * 2.15); c.stroke();
+        c.strokeStyle = stroke;
+        break;
+      }
+      default: { // Ghost Aristocrat
+        c.fillStyle = '#caf0f8';
+        c.beginPath();
+        c.arc(0, -2, 42, Math.PI, 0);
+        c.lineTo(42, 32);
+        c.lineTo(-42, 32);
+        c.closePath();
+        c.fill(); c.stroke();
+        const floatY = Math.sin(time * 4) * 4;
+        c.fillStyle = '#2b2d42';
+        rr(c, -18, -72 + floatY, 36, 26, 4);
+        c.fill(); c.stroke();
+        c.beginPath();
+        c.ellipse(0, -46 + floatY, 28, 6, 0, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+        break;
+      }
+    }
+
+    // Eyes
+    const eyePositions = (type % 8 === 6) ? [-20, 0, 20] : [-17, 17];
+    eyePositions.forEach((ex, idx) => {
+      const ey = -4;
+      if (expr === 'reject') {
+        c.strokeStyle = stroke;
+        c.lineWidth = 3.4;
+        c.beginPath();
+        c.moveTo(ex - 7, ey - 5); c.lineTo(ex + 6, ey);
+        c.lineTo(ex - 7, ey + 5);
+        c.stroke();
+      } else if (blink) {
+        c.strokeStyle = stroke;
+        c.lineWidth = 3;
+        c.beginPath();
+        c.moveTo(ex - 7, ey); c.lineTo(ex + 7, ey);
+        c.stroke();
+      } else {
+        c.fillStyle = (type % 8 === 4) ? '#fff3b0' : '#ffffff';
+        c.beginPath(); c.arc(ex, ey, idx === 1 && eyePositions.length === 3 ? 7 : 8.8, 0, Math.PI * 2); c.fill(); c.stroke();
+        c.fillStyle = '#24140e';
+        const lookY = expr === 'buried' ? -2 : 0;
+        c.beginPath(); c.arc(ex, ey + lookY, 4.4, 0, Math.PI * 2); c.fill();
+      }
+    });
+
+    if (type % 8 === 0) {
+      c.strokeStyle = '#ffb703';
+      c.lineWidth = 2.6;
+      c.beginPath(); c.arc(17, -4, 12, 0, Math.PI * 2); c.stroke();
+    } else if (type % 8 === 5) {
+      c.strokeStyle = '#ffb703';
+      c.lineWidth = 2.6;
+      c.beginPath(); c.arc(-17, -4, 13, 0, Math.PI * 2); c.stroke();
+      c.beginPath(); c.arc(17, -4, 13, 0, Math.PI * 2); c.stroke();
+    }
+
+    // Mouth
+    c.strokeStyle = stroke;
+    c.lineWidth = 3;
+    if (type % 8 === 5) {
+      c.fillStyle = '#fb8500';
+      c.beginPath();
+      c.moveTo(-7, 6); c.lineTo(7, 6); c.lineTo(0, 19); c.closePath();
+      c.fill(); c.stroke();
+    } else if (type % 8 === 2) {
+      c.fillStyle = '#ffffff';
+      c.beginPath();
+      c.moveTo(0, 12);
+      c.quadraticCurveTo(-22, 4, -30, 18);
+      c.quadraticCurveTo(-14, 24, 0, 16);
+      c.quadraticCurveTo(14, 24, 30, 18);
+      c.quadraticCurveTo(22, 4, 0, 12);
+      c.fill(); c.stroke();
+    } else if (expr === 'reject') {
+      c.fillStyle = '#9d0208';
+      c.beginPath();
+      c.arc(0, 18, 9, Math.PI, 0);
+      c.closePath();
+      c.fill(); c.stroke();
+    } else if (expr === 'buried') {
+      c.fillStyle = 'rgba(255, 95, 140, 0.55)';
+      c.beginPath(); c.arc(-26, 12, 9.5, 0, Math.PI * 2); c.arc(26, 12, 9.5, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#e63946';
+      c.beginPath(); c.ellipse(0, 16, 7.5, 9, 0, 0, Math.PI * 2); c.fill(); c.stroke();
+    } else {
+      c.beginPath();
+      c.arc(0, 20, 9, Math.PI * 1.15, Math.PI * 1.85);
+      c.stroke();
+    }
+
+    c.restore();
+  }
+
+  function getCustomerBurySink(cust) {
+    // Progressive visible sinking into the mountain as rejectCount rises!
+    if (!cust) return 0;
+    const ratio = clamp(cust.rejectCount / Math.max(1, cust.buryGoal), 0, 1);
+    return ratio * 66;
+  }
+
+  function drawCustomerFull(c, cust, time, isHagglingPhase) {
+    c.save();
+    const sink = getCustomerBurySink(cust);
+    const bob = Math.sin(time * 3.5) * (cust.state === 'buried' ? 1.5 : 4);
+    const shakeX = cust.rejectTimer > 0 ? Math.sin(time * 48) * 10 : 0;
+    const cx = cust.x + shakeX;
+    const cy = cust.y + sink + bob;
+
+    const bodyCols = ['#8d99ae', '#5e60ce', '#c1121f', '#5a189a', '#457b9d', '#6f4e37', '#38b000', '#90e0ef'];
+    c.fillStyle = bodyCols[cust.type % 8];
+    c.strokeStyle = '#341e14';
+    c.lineWidth = 3.5;
+    rr(c, cx - 58, cy + 28, 116, 120, 38);
+    c.fill();
+    c.stroke();
+
+    // Animated Hands (Swatting / Haggling / Waving helplessly as they sink!)
+    const ratio = clamp(cust.rejectCount / Math.max(1, cust.buryGoal), 0, 1);
+    if (cust.rejectTimer > 0) {
+      const swat = Math.sin((0.45 - cust.rejectTimer) * 20) * 38;
+      [-1, 1].forEach(s => {
+        c.fillStyle = bodyCols[cust.type % 8];
+        c.beginPath();
+        c.arc(cx + s * (60 + swat * 0.4), cy + 40 - Math.abs(swat) * 0.5, 16, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+      });
+    } else if (ratio >= 0.5 && cust.state === 'waiting') {
+      // Half-buried customer waves arms up out of the growing pile!
+      [-1, 1].forEach(s => {
+        const hx = cx + s * 68 + Math.sin(time * 11 + s) * 8;
+        const hy = cy + 16 + Math.cos(time * 11 + s) * 8;
+        c.fillStyle = '#ffe5d9';
+        c.beginPath();
+        c.arc(hx, hy, 14, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+      });
+    } else if (isHagglingPhase && cust.state === 'waiting') {
+      [-1, 1].forEach(s => {
+        const hx = cx + s * 60 + Math.sin(time * 8 + s) * 8;
+        const hy = cy + 48 + Math.cos(time * 8 + s) * 7;
+        c.fillStyle = '#ffe5d9';
+        c.beginPath();
+        c.arc(hx, hy, 14, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+      });
+    }
+
+    const expr = (cust.state === 'buried' || ratio >= 0.75) ? 'buried' : (cust.rejectTimer > 0 ? 'reject' : 'idle');
+    const headShakeRot = cust.rejectTimer > 0 ? Math.sin(time * 42) * 0.15 : 0;
+    c.save();
+    c.translate(cx, cy);
+    c.rotate(headShakeRot);
+    drawCustomerHead(c, cust.type, 0, 0, 1.15, expr, time);
+    c.restore();
+
+    c.restore();
+  }
+
+  // =========================================================
+  // Fast 4-Phase Day/Night Cycle, Large Shelf Layout & Piles
+  // =========================================================
+  let gameTime = 0;
+  let dayTimer = 0;
+  // Short 14-second phases -> full Morning -> Noon -> Evening -> Night in ~56s!
+  // Plus each buried customer nudges time forward so short play sessions see all 4 phases!
+  const PHASE_LEN = 14;
+  let manualPhaseOffset = 0;
+  let lastPhase = 0;
+
+  function getPhaseInfo() {
+    const total = dayTimer + manualPhaseOffset;
+    const cycle = PHASE_LEN * 4;
+    const tInCycle = ((total % cycle) + cycle) % cycle;
+    const phase = Math.floor(tInCycle / PHASE_LEN); // 0=Morning, 1=Noon, 2=Evening, 3=Night
+    const phaseProgress = (tInCycle % PHASE_LEN) / PHASE_LEN;
+    return { phase, phaseProgress };
+  }
+
+  // 6 Wide Shelves with 3 LARGE well-spaced slots each (18 huge items visible at once, cycling all 24 types!)
+  const shelves = [
+    { id: 0, x: 42,  y: 252, w: 334, side: -1, shake: 0 },
+    { id: 1, x: 36,  y: 410, w: 334, side: -1, shake: 0 },
+    { id: 2, x: 42,  y: 568, w: 334, side: -1, shake: 0 },
+    { id: 3, x: 904, y: 252, w: 334, side: 1,  shake: 0 },
+    { id: 4, x: 910, y: 410, w: 334, side: 1,  shake: 0 },
+    { id: 5, x: 904, y: 568, w: 334, side: 1,  shake: 0 }
+  ];
+
+  let nextItemRotator = 0;
+  const shelfSlots = [];
+  for (let s = 0; s < 6; s++) {
+    const sh = shelves[s];
+    for (let k = 0; k < 3; k++) {
+      const idx = s * 3 + k;
+      shelfSlots.push({
+        slotId: idx,
+        shelfId: s,
+        x: sh.x + 62 + k * 105,
+        y: sh.y - 40,
+        item: {
+          type: (nextItemRotator++) % ITEM_TYPE_COUNT,
+          muts: createEmptyMuts()
+        },
+        respawnTimer: 0,
+        popScale: 1
+      });
+    }
+  }
+
+  // Reactive Props (20 shop props)
+  const props = {
+    chandelierAngle: 0,
+    chandelierVel: 0,
+    bellAngle: 0,
+    bellVel: 0,
+    bookShake: 0,
+    barrelShake: 0,
+    crateShake: 0,
+    registerPop: 0,
+    crystalBellPop: 0,
+    geckoTongue: 0,
+    phaseFlash: 0,
+    alchemyBubbles: Array.from({ length: 7 }, (_, i) => ({ y: i * 0.14, x: (bgRng() - 0.5) * 14, r: 3 + bgRng() * 3 })),
+    stars: Array.from({ length: 28 }, () => ({ x: 485 + bgRng() * 310, y: 110 + bgRng() * 195, s: 1.8 + bgRng() * 2.6, p: bgRng() * 6.28 }))
+  };
+
+  // Persistent Accumulations:
+  // 1) Counter & Floor Mountains (counterRimPile stays on/around the counter! + sideMountains)
+  // 2) Buried Customer Face Collection (starts with 1 playful sample trophy so strip immediately communicates!)
+  const sideMountains = [];      // Flanking mountains around counter sides
+  const counterRimPile = [];     // Persistent pile heaped right along the counter top & front!
+  const centerPileBack = [];     // Behind active customer
+  const centerPileFront = [];    // Buries active customer up to their chin/face!
+  let totalRejectedCount = 4;
+
+  // Seed initial cozy mini-pile around counter base so accumulation language is immediately readable
+  [
+    { type: 0, x: 370, y: 805 },
+    { type: 2, x: 412, y: 812 },
+    { type: 9, x: 872, y: 810 },
+    { type: 14, x: 915, y: 805 }
+  ].forEach(seed => {
+    sideMountains.push({
+      type: seed.type,
+      muts: createEmptyMuts(),
+      x: seed.x, y: seed.y, baseY: seed.y,
+      vx: 0, vy: 0, rot: rand(-0.35, 0.35), vrot: 0
+    });
+  });
+
+  // Start with 1 already-buried customer face badge in the slim top strip so it is never an empty mystery!
+  const buriedCollection = [
+    {
+      type: 7,
+      bounce: 1,
+      collarItems: [2, 7, 13]
+    }
+  ];
+
+  const flyingItems = [];
+  const particles = [];
+  const ticketQueue = [];
+  let comboCount = 0;
+
+  function getAbsurdityTier() {
+    // Fast scaling so short play sessions reach wild 3-4 mutation demands!
+    if (totalRejectedCount >= 28) return 4;
+    if (totalRejectedCount >= 17) return 3;
+    if (totalRejectedCount >= 8) return 2;
+    return 1;
+  }
+
+  let activeCustomer = null;
+
+  function makeTicket(forceType) {
+    const { phase } = getPhaseInfo();
+    const tier = Math.min(4, Math.max(1, getAbsurdityTier() + (phase >= 2 ? 1 : 0)));
+    const initMuts = (tier >= 2 || phase >= 1)
+      ? generateMutSet(Math.min(3, tier - 1 + (phase >= 2 ? 1 : 0)))
+      : createEmptyMuts();
+    return {
+      custType: forceType !== undefined ? forceType : randInt(0, CUSTOMER_TYPE_COUNT - 1),
+      itemType: randInt(0, ITEM_TYPE_COUNT - 1),
+      muts: initMuts,
+      secondaryItemType: (randInt(0, ITEM_TYPE_COUNT - 1)),
+      timer: 0,
+      maxTime: phase === 1 ? 8.5 : (phase === 3 ? 7.5 : 9.5),
+      pulse: 0
+    };
+  }
+
+  for (let i = 0; i < 4; i++) {
+    ticketQueue.push(makeTicket(i % CUSTOMER_TYPE_COUNT));
+  }
+
+  // Ensure 2 shelf slots always hold the EXACT glowing match for the customer's speech bubble!
+  function syncMatchingItemsOnShelves() {
+    if (!activeCustomer || activeCustomer.state === 'buried') return;
+    const { phase } = getPhaseInfo();
+
+    const exactMatches = shelfSlots.filter(sl =>
+      sl.item &&
+      sl.item.type === activeCustomer.itemType &&
+      sameMuts(sl.item.muts, activeCustomer.muts)
+    );
+
+    const needed = 2 - exactMatches.length;
+    if (needed > 0) {
+      // Pick one on left shelves (0..8) and one on right shelves (9..17) so both hands can reach easily!
+      const leftPool = shelfSlots.filter(sl => sl.shelfId < 3 && sl.item && !exactMatches.includes(sl));
+      const rightPool = shelfSlots.filter(sl => sl.shelfId >= 3 && sl.item && !exactMatches.includes(sl));
+      const picks = [];
+      if (leftPool.length > 0) picks.push(leftPool[randInt(0, leftPool.length - 1)]);
+      if (rightPool.length > 0) picks.push(rightPool[randInt(0, rightPool.length - 1)]);
+      for (let i = 0; i < Math.min(needed, picks.length); i++) {
+        const sl = picks[i];
+        sl.item = {
+          type: activeCustomer.itemType,
+          muts: cloneMuts(activeCustomer.muts)
+        };
+        sl.popScale = 1.38;
+        spawnSparkles(sl.x, sl.y, '#ffd166', 9);
+      }
+    }
+
+    if (phase === 2) {
+      // Evening Haggling: also place secondary haggled item on a shelf!
+      const secMatch = shelfSlots.some(sl =>
+        sl.item &&
+        sl.item.type === activeCustomer.secondaryItemType &&
+        sameMuts(sl.item.muts, activeCustomer.muts)
+      );
+      if (!secMatch) {
+        const pool = shelfSlots.filter(sl => sl.item && sl.item.type !== activeCustomer.itemType);
+        if (pool.length > 0) {
+          const sl = pool[randInt(0, pool.length - 1)];
+          sl.item = {
+            type: activeCustomer.secondaryItemType,
+            muts: cloneMuts(activeCustomer.muts)
+          };
+          sl.popScale = 1.35;
+        }
+      }
+    }
+  }
+
+  function isSlotMatchingBubble(sl) {
+    if (!sl.item || !activeCustomer || activeCustomer.state !== 'waiting') return false;
+    const { phase } = getPhaseInfo();
+    const baseMatch = (sl.item.type === activeCustomer.itemType) ||
+      (phase === 2 && sl.item.type === activeCustomer.secondaryItemType);
+    return baseMatch && sameMuts(sl.item.muts, activeCustomer.muts);
+  }
+
+  function spawnNextCustomer() {
+    while (ticketQueue.length < 4) ticketQueue.push(makeTicket());
+    const tk = ticketQueue[0];
+    // Fast 4-rejection bury goal so kids feel dramatic burial & customer turnover quickly!
+    const buryGoal = 4;
+    activeCustomer = {
+      type: tk.custType,
+      x: 640,
+      y: 528,
+      enterY: 130,
+      state: 'entering',
+      itemType: tk.itemType,
+      muts: cloneMuts(tk.muts),
+      secondaryItemType: tk.secondaryItemType === tk.itemType ? (tk.itemType + 3) % ITEM_TYPE_COUNT : tk.secondaryItemType,
+      rejectCount: 0,
+      buryGoal,
+      rejectTimer: 0,
+      bubblePop: 1.4,
+      buriedTimer: 0,
+      whimTimer: 4.4 // Spontaneous demand mutation timer (even when completely idle!)
+    };
+    props.bellVel += 0.25;
+    SFX.bell();
+    syncMatchingItemsOnShelves();
+  }
+  spawnNextCustomer();
+
+  // =========================================================
+  // Particles, Rich Pile Building & Shelf Chain Collapses
+  // =========================================================
+  function spawnSparkles(x, y, col, n = 10) {
+    for (let i = 0; i < n; i++) {
+      const a = rand(0, Math.PI * 2);
+      const sp = rand(55, 220);
+      particles.push({
+        kind: 'star',
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 40,
+        r: rand(5, 11),
+        col,
+        life: rand(0.45, 0.85),
+        maxLife: 0.85
+      });
+    }
+  }
+
+  function spawnPuff(x, y, r = 26, col = '#fff8eb') {
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + rand(-0.3, 0.3);
+      particles.push({
+        kind: 'puff',
+        x: x + Math.cos(a) * 10,
+        y: y + Math.sin(a) * 10,
+        vx: Math.cos(a) * rand(25, 75),
+        vy: Math.sin(a) * rand(25, 75) - 15,
+        r: r * rand(0.6, 1.1),
+        col,
+        life: 0.5,
+        maxLife: 0.5
+      });
+    }
+  }
+
+  function spawnConfetti(x, y, n = 38) {
+    const cols = ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#ff70a6', '#72efdd'];
+    for (let i = 0; i < n; i++) {
+      const a = rand(-Math.PI * 0.92, -Math.PI * 0.08);
+      const sp = rand(200, 500);
+      particles.push({
+        kind: 'confetti',
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        rot: rand(0, 6.28),
+        vrot: rand(-9, 9),
+        col: cols[i % cols.length],
+        life: rand(1.1, 1.8),
+        maxLife: 1.8
+      });
+    }
+  }
+
+  function jostleMountain(hitX, hitY) {
+    const lists = [sideMountains, counterRimPile];
+    lists.forEach(arr => {
+      for (let i = 0; i < arr.length; i++) {
+        const p = arr[i];
+        const dx = p.x - hitX;
+        const dy = p.y - hitY;
+        if (dx * dx + dy * dy < 140 * 140) {
+          p.vy = -rand(45, 120);
+          p.vx = (dx >= 0 ? 1 : -1) * rand(15, 55);
+          p.vrot = rand(-4, 4);
+        }
+      }
+    });
+  }
+
+  function triggerShelfChain(shelfId) {
+    const sh = shelves[shelfId];
+    if (!sh || sh.shake > 0.25) return;
+    sh.shake = 0.6;
+    props.chandelierVel += sh.side * 0.16;
+    if (sh.side > 0) { props.bookShake = 0.6; props.crateShake = 0.5; }
+    else { props.barrelShake = 0.5; }
+    SFX.shelfCrash();
+
+    particles.push({
+      kind: 'ring',
+      x: sh.x + sh.w * 0.5,
+      y: sh.y,
+      r: 20,
+      col: '#ffd166',
+      life: 0.42,
+      maxLife: 0.42
+    });
+
+    // Knock 2 items off the shelf directly onto the counter & customer mountain!
+    const liveSlots = shelfSlots.filter(sl => sl.shelfId === shelfId && sl.item !== null);
+    const knockCount = Math.min(2, liveSlots.length);
+    for (let i = 0; i < knockCount; i++) {
+      const sl = liveSlots[i];
+      const it = sl.item;
+      sl.item = null;
+      sl.respawnTimer = rand(1.1, 1.8);
+
+      const toCustomer = (i === 0 && activeCustomer && activeCustomer.state === 'waiting');
+      const targetX = toCustomer
+        ? rand(505, 775)
+        : (sh.side < 0 ? rand(320, 520) : rand(760, 960));
+      const targetY = toCustomer ? rand(575, 635) : rand(625, 785);
+
+      flyingItems.push({
+        type: it.type,
+        muts: it.muts,
+        x: sl.x,
+        y: sl.y,
+        vx: (targetX - sl.x) * 1.4,
+        vy: -rand(180, 270),
+        rot: 0,
+        vrot: rand(-7, 7),
+        targetY,
+        dest: toCustomer ? 'customer' : 'counterRim',
+        canHitShelf: false,
+        countsAsReject: (i === 0)
+      });
+    }
+  }
+
+  function addItemToCustomerPile(type, muts, x, y, rot, incrementCustomerReject = true) {
+    if (!activeCustomer) {
+      addItemToCounterRim(type, muts, x, rot);
+      return;
+    }
+    totalRejectedCount++;
+    if (incrementCustomerReject) {
+      activeCustomer.rejectCount++;
+    }
+
+    // Build a thick, visible mound right around the customer on the counter!
+    const n = centerPileFront.length + centerPileBack.length;
+    const front = (n % 3 !== 0) || activeCustomer.rejectCount >= activeCustomer.buryGoal - 1;
+    const spread = 135;
+    const px = clamp(x + rand(-28, 28), 640 - spread, 640 + spread);
+    const layer = Math.min(5, Math.floor(n / 2.2));
+    const py = front
+      ? (638 - layer * 22 + rand(-7, 7))
+      : (610 - layer * 22 + rand(-7, 7));
+
+    const obj = { type, muts, x: px, y: py, rot, vx: 0, vy: -55, baseY: py };
+    if (front) centerPileFront.push(obj);
+    else centerPileBack.push(obj);
+
+    // Also add a companion item onto the persistent counter-front / counter-side mountain so the shop visibly fills up!
+    if (totalRejectedCount % 2 === 0) {
+      addItemToCounterRim((type + 5) % ITEM_TYPE_COUNT, muts, 640 + (rng() < 0.5 ? -1 : 1) * rand(130, 290), rand(-0.6, 0.6));
+    }
+
+    SFX.impact(rand(0.85, 1.25));
+    spawnPuff(px, py, 20);
+
+    if (activeCustomer.state === 'waiting' && activeCustomer.rejectCount >= activeCustomer.buryGoal) {
+      triggerCustomerBury();
+    }
+  }
+
+  function addItemToCounterRim(type, muts, x, rot) {
+    totalRejectedCount++;
+    // Heaps visibly around the front/corners/edges of the counter AND side floors!
+    const inFrontOfCounter = Math.abs(x - 640) < 255;
+    if (inFrontOfCounter) {
+      const layer = Math.min(180, Math.floor(counterRimPile.length / 6) * 26);
+      const px = clamp(x, 385, 895);
+      const py = clamp(825 - layer + rand(-10, 10), 628, 832);
+      counterRimPile.push({
+        type, muts,
+        x: px, y: py, baseY: py,
+        vx: 0, vy: -55,
+        rot, vrot: 0
+      });
+      if (counterRimPile.length > 90) counterRimPile.shift();
+      jostleMountain(px, py);
+    } else {
+      addItemToSideMountain(type, muts, x, 800, rot);
+    }
+  }
+
+  function addItemToSideMountain(type, muts, x, y, rot) {
+    totalRejectedCount++;
+    const side = x < 640 ? -1 : 1;
+    const sideCount = sideMountains.filter(p => (p.x < 640 ? -1 : 1) === side).length;
+    const tierY = Math.min(340, Math.floor(sideCount / 3.5) * 30);
+    // Hug the sides of the counter (x: 240..430 and 850..1040) so mountain visibly frames the counter!
+    const px = side < 0 ? clamp(x, 190, 435) : clamp(x, 845, 1090);
+    const py = clamp(816 - tierY + rand(-12, 12), 450, 826);
+    sideMountains.push({
+      type, muts,
+      x: px, y: py, baseY: py,
+      vx: 0, vy: -60,
+      rot, vrot: 0
+    });
+    if (sideMountains.length > 150) sideMountains.shift();
+    jostleMountain(px, py);
+    SFX.impact(rand(0.8, 1.2));
+  }
+
+  function triggerCustomerBury() {
+    if (!activeCustomer || activeCustomer.state === 'buried') return;
+    activeCustomer.state = 'buried';
+    activeCustomer.buriedTimer = 2.1;
+    activeCustomer.rejectCount = activeCustomer.buryGoal;
+
+    // Surround customer up to their cheeks so ONLY their squished face peeks out of the huge heap!
+    const collarOffsets = [
+      [-92, 54], [92, 54], [-64, 42], [64, 42],
+      [-36, 48], [36, 48], [0, 52], [-52, 18], [52, 18]
+    ];
+    collarOffsets.forEach(([ox, oy], idx) => {
+      const cy = activeCustomer.y + getCustomerBurySink(activeCustomer);
+      centerPileFront.push({
+        type: (activeCustomer.itemType + idx * 3) % ITEM_TYPE_COUNT,
+        muts: generateMutSet(Math.min(3, getAbsurdityTier())),
+        x: activeCustomer.x + ox,
+        y: cy + oy,
+        baseY: cy + oy,
+        rot: rand(-0.65, 0.65),
+        vx: 0,
+        vy: -95
+      });
+    });
+
+    SFX.buriedFanfare();
+    spawnConfetti(activeCustomer.x, activeCustomer.y, 44);
+    props.chandelierVel += 0.26;
+
+    // Advance time-of-day slightly on every buried customer so short sessions experience Morning -> Noon -> Evening -> Night!
+    manualPhaseOffset += PHASE_LEN * 0.42;
+
+    // Record large buried customer face in top collection strip!
+    buriedCollection.push({
+      type: activeCustomer.type,
+      bounce: 1.65,
+      collarItems: [
+        activeCustomer.itemType,
+        (activeCustomer.itemType + 5) % ITEM_TYPE_COUNT,
+        (activeCustomer.itemType + 11) % ITEM_TYPE_COUNT
+      ]
+    });
+  }
+
+  function flushCenterPileAndAdvanceCustomer() {
+    const allCenter = centerPileBack.concat(centerPileFront);
+    centerPileBack.length = 0;
+    centerPileFront.length = 0;
+
+    // Keep half piled right around the counter front & flanks so the counter stays visibly heaped!
+    allCenter.forEach((it, idx) => {
+      if (idx % 3 === 0) {
+        const destX = rand(405, 875);
+        const layer = Math.min(175, Math.floor(counterRimPile.length / 6) * 25);
+        flyingItems.push({
+          type: it.type,
+          muts: it.muts,
+          x: it.x,
+          y: it.y,
+          vx: (destX - it.x) * 1.6,
+          vy: -rand(140, 230),
+          rot: it.rot,
+          vrot: rand(-6, 6),
+          targetY: clamp(825 - layer, 635, 830),
+          dest: 'counterRim',
+          canHitShelf: false,
+          countsAsReject: false
+        });
+      } else {
+        const side = idx % 2 === 0 ? -1 : 1;
+        const destX = side < 0 ? rand(215, 425) : rand(855, 1065);
+        const sideCount = sideMountains.filter(p => (p.x < 640 ? -1 : 1) === side).length;
+        const destY = clamp(816 - Math.min(330, Math.floor(sideCount / 3.5) * 30), 460, 824);
+        flyingItems.push({
+          type: it.type,
+          muts: it.muts,
+          x: it.x,
+          y: it.y,
+          vx: (destX - it.x) * 1.6,
+          vy: -rand(160, 260),
+          rot: it.rot,
+          vrot: rand(-6, 6),
+          targetY: destY,
+          dest: 'mountain',
+          canHitShelf: false,
+          countsAsReject: false
+        });
+      }
+    });
+
+    ticketQueue.shift();
+    ticketQueue.push(makeTicket());
+    spawnNextCustomer();
+  }
+
+  // Spontaneous Demand Change (used both during active waiting AND idle so the user clearly sees demands morph on their own!)
+  function mutateCustomerDemandSpontaneously(withShelfKnock) {
+    if (!activeCustomer || activeCustomer.state !== 'waiting') return;
+    const { phase } = getPhaseInfo();
+    const tier = Math.min(4, Math.max(1, getAbsurdityTier() + (phase >= 2 ? 1 : 0)));
+
+    activeCustomer.muts = generateMutSet(tier, activeCustomer.muts);
+    if (rng() < 0.45 || phase === 3) {
+      activeCustomer.itemType = (activeCustomer.itemType + randInt(1, 7)) % ITEM_TYPE_COUNT;
+    }
+    if (phase === 2) {
+      activeCustomer.secondaryItemType = (activeCustomer.itemType + randInt(2, 9)) % ITEM_TYPE_COUNT;
+    }
+    activeCustomer.bubblePop = 1.52;
+    activeCustomer.rejectTimer = 0.4;
+    activeCustomer.whimTimer = rand(4.0, 5.4);
+
+    SFX.mutate();
+    SFX.rejectVoice(activeCustomer.type);
+    spawnSparkles(795, 315, '#ff70a6', 14);
+    syncMatchingItemsOnShelves();
+
+    if (withShelfKnock) {
+      triggerShelfChain(randInt(0, 5));
+    }
+  }
+
+  // =========================================================
+  // Core Twist: Handover -> Instant Demand Mutation & Pile!
+  // =========================================================
+  function handItemToCustomer(itemObj, fromX, fromY) {
+    if (!activeCustomer || activeCustomer.state !== 'waiting') return;
+
+    const { phase } = getPhaseInfo();
+    const matchedBase = (itemObj.type === activeCustomer.itemType) ||
+      (phase === 2 && itemObj.type === activeCustomer.secondaryItemType);
+
+    if (matchedBase) {
+      comboCount++;
+      SFX.combo(comboCount - 1);
+      if (ticketQueue[0]) ticketQueue[0].pulse = 1;
+      spawnSparkles(190, 38, '#ffd166', 12);
+    } else {
+      comboCount = Math.max(1, comboCount);
+    }
+
+    // THE TWIST: Customer abruptly changes demand the instant the item arrives!
+    const tier = Math.min(4, Math.max(1, getAbsurdityTier() + (phase >= 2 ? 1 : 0)));
+    activeCustomer.muts = generateMutSet(tier, activeCustomer.muts);
+    if (phase === 3 || rng() < 0.3) {
+      activeCustomer.secondaryItemType = (activeCustomer.secondaryItemType + randInt(1, 7)) % ITEM_TYPE_COUNT;
+    }
+    activeCustomer.bubblePop = 1.55;
+    activeCustomer.rejectTimer = 0.46;
+    activeCustomer.whimTimer = rand(4.2, 5.6);
+
+    SFX.mutate();
+    SFX.rejectVoice(activeCustomer.type);
+    spawnSparkles(795, 315, '#ff70a6', 16);
+    syncMatchingItemsOnShelves();
+
+    // Swat the handed item onto the pile AND frequently trigger a shelf chain collapse!
+    const side = rng() < 0.5 ? -1 : 1;
+    const hitShelf = (activeCustomer.rejectCount % 2 === 0) && (activeCustomer.rejectCount < activeCustomer.buryGoal - 1);
+
+    if (hitShelf) {
+      const shelfIdx = side < 0 ? randInt(0, 2) : randInt(3, 5);
+      const sh = shelves[shelfIdx];
+      const tx = sh.x + sh.w * 0.5;
+      const ty = sh.y;
+      flyingItems.push({
+        type: itemObj.type,
+        muts: itemObj.muts,
+        x: activeCustomer.x,
+        y: activeCustomer.y - 10,
+        vx: (tx - activeCustomer.x) * 2.0,
+        vy: (ty - activeCustomer.y) * 1.4 - 160,
+        rot: 0,
+        vrot: side * 11,
+        targetY: 625,
+        dest: 'customer',
+        canHitShelf: true,
+        targetShelfId: shelfIdx,
+        countsAsReject: true
+      });
+    } else {
+      flyingItems.push({
+        type: itemObj.type,
+        muts: itemObj.muts,
+        x: fromX,
+        y: fromY,
+        vx: rand(-130, 130),
+        vy: -rand(180, 250),
+        rot: 0,
+        vrot: rand(-9, 9),
+        targetY: 622,
+        dest: 'customer',
+        canHitShelf: false,
+        countsAsReject: true
+      });
+      // Extra flying reject item in busy Noon/Evening/Night phases so the mountain piles up dramatically!
+      if (phase >= 1) {
+        flyingItems.push({
+          type: (itemObj.type + 4) % ITEM_TYPE_COUNT,
+          muts: cloneMuts(itemObj.muts),
+          x: activeCustomer.x,
+          y: activeCustomer.y + 10,
+          vx: side * rand(110, 220),
+          vy: -rand(160, 230),
+          rot: 0,
+          vrot: side * 8,
+          targetY: 635,
+          dest: 'customer',
+          canHitShelf: false,
+          countsAsReject: false
+        });
+      }
+    }
+  }
+
+  // =========================================================
+  // Touch / Drag Input & Lively Idle Autonomous Progression
+  // =========================================================
+  let dragItem = null;
+  let activePointerId = null;
+  let idleTimer = 0;
+  let nextAutoGloveTime = 3.6;
+  let autoGlove = null;
+
+  function toLogical(clientX, clientY) {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const px = clientX * dpr;
+    const py = clientY * dpr;
+    return {
+      x: (px - viewOffsetX) / viewScale,
+      y: (py - viewOffsetY) / viewScale
+    };
+  }
+
+  function onPointerDown(e) {
+    SFX.unlock();
+    idleTimer = 0;
+    nextAutoGloveTime = 4.5;
+    autoGlove = null;
+    if (activePointerId !== null) return;
+
+    const pt = toLogical(e.clientX, e.clientY);
+
+    // 1) Tap Slim Top Buried Customer Face Collection Strip -> big happy bounce & voice!
+    if (pt.y < 76 && pt.x > 490) {
+      const maxVisible = 11;
+      const shown = buriedCollection.slice(-maxVisible);
+      for (let i = 0; i < shown.length; i++) {
+        const bx = 542 + i * 66;
+        const by = 38;
+        if (Math.hypot(pt.x - bx, pt.y - by) < 34) {
+          shown[i].bounce = 1.65;
+          SFX.squeak();
+          SFX.rejectVoice(shown[i].type);
+          spawnSparkles(bx, by, '#ffd166', 8);
+          return;
+        }
+      }
+    }
+
+    // 2) Tap Buried Customer Face at Counter
+    if (activeCustomer && activeCustomer.state === 'buried') {
+      const cy = activeCustomer.y + getCustomerBurySink(activeCustomer);
+      if (Math.hypot(pt.x - activeCustomer.x, pt.y - cy) < 95) {
+        SFX.squeak();
+        spawnSparkles(activeCustomer.x, cy - 15, '#72efdd', 10);
+        return;
+      }
+    }
+
+    // 3) Tap Interactive Shop Props
+    if (Math.hypot(pt.x - 438, pt.y - 618) < 46) {
+      props.registerPop = 1;
+      SFX.register();
+      spawnSparkles(438, 590, '#ffd166', 10);
+      return;
+    }
+    if (Math.hypot(pt.x - 842, pt.y - 622) < 44) {
+      props.crystalBellPop = 1;
+      SFX.mutate();
+      for (let i = 0; i < 6; i++) {
+        const sl = shelfSlots[randInt(0, shelfSlots.length - 1)];
+        if (sl.item && !isSlotMatchingBubble(sl)) {
+          sl.item.muts = generateMutSet(randInt(1, 3));
+          sl.popScale = 1.38;
+          spawnSparkles(sl.x, sl.y, '#72efdd', 5);
+        }
+      }
+      return;
+    }
+    if (Math.hypot(pt.x - 412, pt.y - 156) < 44) {
+      manualPhaseOffset += PHASE_LEN;
+      SFX.phaseChime();
+      spawnSparkles(412, 156, '#ffd166', 10);
+      return;
+    }
+    if (Math.hypot(pt.x - 392, pt.y - 265) < 34) {
+      props.bellVel += 0.3;
+      SFX.bell();
+      return;
+    }
+    if (Math.hypot(pt.x - 205, pt.y - 134) < 44) {
+      props.geckoTongue = 1;
+      SFX.squeak();
+      return;
+    }
+
+    // 4) Grab Large Item from Shelves (Generous 70px touch radius for 5yo!)
+    let bestSlot = null;
+    let bestDist = 72;
+    for (let i = 0; i < shelfSlots.length; i++) {
+      const sl = shelfSlots[i];
+      if (!sl.item) continue;
+      const d = Math.hypot(pt.x - sl.x, pt.y - sl.y);
+      if (d < bestDist) {
+        bestDist = d;
+        bestSlot = sl;
+      }
+    }
+    if (bestSlot) {
+      activePointerId = e.pointerId;
+      const it = bestSlot.item;
+      bestSlot.item = null;
+      bestSlot.respawnTimer = 1.4;
+      dragItem = {
+        type: it.type,
+        muts: cloneMuts(it.muts),
+        x: pt.x,
+        y: pt.y - 18,
+        startX: pt.x,
+        startY: pt.y,
+        moved: false,
+        sourceSlot: bestSlot,
+        hoverTimer: 0
+      };
+      SFX.pick();
+      return;
+    }
+
+    // 5) Or Grab Item from Counter / Side Mountains!
+    const piles = [counterRimPile, sideMountains];
+    for (let pIdx = 0; pIdx < piles.length; pIdx++) {
+      const arr = piles[pIdx];
+      for (let i = arr.length - 1; i >= 0; i--) {
+        const p = arr[i];
+        if (Math.hypot(pt.x - p.x, pt.y - p.y) < 58) {
+          activePointerId = e.pointerId;
+          arr.splice(i, 1);
+          dragItem = {
+            type: p.type,
+            muts: cloneMuts(p.muts),
+            x: pt.x,
+            y: pt.y - 18,
+            startX: pt.x,
+            startY: pt.y,
+            moved: true,
+            sourceSlot: null,
+            hoverTimer: 0
+          };
+          SFX.pick();
+          return;
+        }
+      }
+    }
+  }
+
+  function onPointerMove(e) {
+    if (e.pointerId !== activePointerId || !dragItem) return;
+    idleTimer = 0;
+    const pt = toLogical(e.clientX, e.clientY);
+    dragItem.x = pt.x;
+    dragItem.y = pt.y - 20;
+    if (Math.hypot(pt.x - dragItem.startX, pt.y - dragItem.startY) > 16) {
+      dragItem.moved = true;
+    }
+  }
+
+  function onPointerUp(e) {
+    if (e.pointerId !== activePointerId || !dragItem) return;
+    idleTimer = 0;
+    const it = dragItem;
+    dragItem = null;
+    activePointerId = null;
+
+    // Quick Tap on a shelf item: if it's the glowing match, fly it straight to the customer! Otherwise zap it with magic!
+    if (!it.moved && it.sourceSlot) {
+      if (activeCustomer && activeCustomer.state === 'waiting' &&
+          it.type === activeCustomer.itemType && sameMuts(it.muts, activeCustomer.muts)) {
+        autoGlove = {
+          type: it.type,
+          muts: it.muts,
+          sx: it.sourceSlot.x,
+          sy: it.sourceSlot.y,
+          x: it.sourceSlot.x,
+          y: it.sourceSlot.y,
+          t: 0,
+          speed: 2.4
+        };
+        return;
+      }
+      it.muts = generateMutSet(randInt(1, 2), it.muts);
+      it.sourceSlot.item = { type: it.type, muts: it.muts };
+      it.sourceSlot.respawnTimer = 0;
+      it.sourceSlot.popScale = 1.42;
+      SFX.mutate();
+      spawnSparkles(it.sourceSlot.x, it.sourceSlot.y, '#ff70a6', 8);
+      return;
+    }
+
+    const cy = activeCustomer ? activeCustomer.y + getCustomerBurySink(activeCustomer) : 540;
+    const nearCustomer = activeCustomer && activeCustomer.state === 'waiting' &&
+      (Math.hypot(it.x - activeCustomer.x, it.y - cy) < 190 ||
+       Math.hypot(it.x - 795, it.y - 320) < 155);
+
+    if (nearCustomer) {
+      handItemToCustomer(it, it.x, it.y);
+    } else {
+      const destType = (it.x > 440 && it.x < 840) ? 'customer' : 'counterRim';
+      flyingItems.push({
+        type: it.type,
+        muts: it.muts,
+        x: it.x,
+        y: it.y,
+        vx: rand(-60, 60),
+        vy: -55,
+        rot: 0,
+        vrot: rand(-5, 5),
+        targetY: destType === 'customer' ? 625 : 790,
+        dest: destType,
+        canHitShelf: false,
+        countsAsReject: destType === 'customer'
+      });
+    }
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', onPointerUp);
+  canvas.addEventListener('touchstart', e => { SFX.unlock(); e.preventDefault(); }, { passive: false });
+  canvas.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+
+  // =========================================================
+  // Update Loop
+  // =========================================================
+  function update(dt) {
+    gameTime += dt;
+    dayTimer += dt;
+    idleTimer += dt;
+
+    // Detect Phase Transitions (Morning -> Noon -> Evening -> Night) for celebration chime & visual cue!
+    const { phase } = getPhaseInfo();
+    if (phase !== lastPhase) {
+      lastPhase = phase;
+      props.phaseFlash = 1.0;
+      props.bellVel += 0.2;
+      SFX.phaseChime();
+    }
+    if (props.phaseFlash > 0) props.phaseFlash = Math.max(0, props.phaseFlash - dt * 1.1);
+
+    // Shelf respawns + keep matching items stocked & glowing!
+    let respawnedAny = false;
+    for (let i = 0; i < shelfSlots.length; i++) {
+      const sl = shelfSlots[i];
+      if (sl.popScale > 1) sl.popScale = Math.max(1, sl.popScale - dt * 2.8);
+      if (!sl.item) {
+        sl.respawnTimer -= dt;
+        if (sl.respawnTimer <= 0) {
+          const wildChance = clamp(getAbsurdityTier() * 0.2, 0.15, 0.72);
+          sl.item = {
+            type: (nextItemRotator++) % ITEM_TYPE_COUNT,
+            muts: rng() < wildChance ? generateMutSet(randInt(1, Math.min(3, getAbsurdityTier()))) : createEmptyMuts()
+          };
+          sl.popScale = 1.38;
+          spawnPuff(sl.x, sl.y, 16, '#fff4d6');
+          respawnedAny = true;
+        }
+      }
+    }
+    if (respawnedAny) {
+      syncMatchingItemsOnShelves();
+    }
+
+    for (let s = 0; s < shelves.length; s++) {
+      if (shelves[s].shake > 0) shelves[s].shake = Math.max(0, shelves[s].shake - dt);
+    }
+
+    // Reactive Props Physics
+    props.chandelierVel += (-props.chandelierAngle * 14) * dt;
+    props.chandelierVel *= Math.pow(0.28, dt);
+    props.chandelierAngle += props.chandelierVel;
+
+    props.bellVel += (-props.bellAngle * 22) * dt;
+    props.bellVel *= Math.pow(0.18, dt);
+    props.bellAngle += props.bellVel;
+
+    if (props.bookShake > 0) props.bookShake = Math.max(0, props.bookShake - dt);
+    if (props.barrelShake > 0) props.barrelShake = Math.max(0, props.barrelShake - dt);
+    if (props.crateShake > 0) props.crateShake = Math.max(0, props.crateShake - dt);
+    if (props.registerPop > 0) props.registerPop = Math.max(0, props.registerPop - dt * 2.2);
+    if (props.crystalBellPop > 0) props.crystalBellPop = Math.max(0, props.crystalBellPop - dt * 2.2);
+    if (props.geckoTongue > 0) props.geckoTongue = Math.max(0, props.geckoTongue - dt * 3.0);
+    else if (rng() < dt * 0.25) props.geckoTongue = 1;
+
+    props.alchemyBubbles.forEach(b => {
+      b.y += dt * 0.48;
+      if (b.y > 1) b.y -= 1;
+    });
+
+    for (let i = 0; i < buriedCollection.length; i++) {
+      if (buriedCollection[i].bounce > 1) {
+        buriedCollection[i].bounce = Math.max(1, buriedCollection[i].bounce - dt * 2.4);
+      }
+    }
+
+    // Order Tickets Progress + Autonomous Ticket Turnover!
+    const visibleTickets = phase === 0 ? 2 : (phase === 1 ? 4 : (phase === 2 ? 3 : 4));
+    for (let i = 0; i < Math.min(visibleTickets, ticketQueue.length); i++) {
+      const tk = ticketQueue[i];
+      tk.timer += dt * (i === 0 ? 1 : 0.35);
+      if (tk.pulse > 0) tk.pulse = Math.max(0, tk.pulse - dt * 2.5);
+      if (tk.timer >= tk.maxTime) {
+        tk.timer = 0;
+        tk.pulse = 1;
+        if (i === 0 && activeCustomer && activeCustomer.state === 'waiting') {
+          // Ticket timer full -> customer dramatically mutates demand AND knocks shelf items onto themselves!
+          mutateCustomerDemandSpontaneously(true);
+        } else if (i > 0) {
+          // Waiting queue customer also impatiently changes their order!
+          tk.custType = (tk.custType + 1) % CUSTOMER_TYPE_COUNT;
+          tk.itemType = randInt(0, ITEM_TYPE_COUNT - 1);
+          tk.muts = generateMutSet(Math.min(3, getAbsurdityTier()));
+        }
+      }
+    }
+
+    // Active Customer State Machine + Spontaneous Whim Mutation (Fix 1!)
+    if (activeCustomer) {
+      if (activeCustomer.bubblePop > 1) {
+        activeCustomer.bubblePop = Math.max(1, activeCustomer.bubblePop - dt * 2.6);
+      }
+      if (activeCustomer.rejectTimer > 0) {
+        activeCustomer.rejectTimer = Math.max(0, activeCustomer.rejectTimer - dt);
+      }
+      if (activeCustomer.state === 'entering') {
+        activeCustomer.enterY = Math.max(0, activeCustomer.enterY - dt * 440);
+        if (activeCustomer.enterY <= 0) {
+          activeCustomer.state = 'waiting';
+          syncMatchingItemsOnShelves();
+        }
+      } else if (activeCustomer.state === 'waiting') {
+        // Even if the player isn't touching anything, customer whimsically changes demand every ~4.5s!
+        if (!dragItem) {
+          activeCustomer.whimTimer -= dt;
+          if (activeCustomer.whimTimer <= 0) {
+            mutateCustomerDemandSpontaneously(false);
+          }
+        }
+      } else if (activeCustomer.state === 'buried') {
+        activeCustomer.buriedTimer -= dt;
+        if (activeCustomer.buriedTimer <= 0) {
+          flushCenterPileAndAdvanceCustomer();
+        }
+      }
+    }
+
+    // Effortless hover-handover for 5yo dragging
+    if (dragItem && activeCustomer && activeCustomer.state === 'waiting') {
+      const cy = activeCustomer.y + getCustomerBurySink(activeCustomer);
+      const d = Math.hypot(dragItem.x - activeCustomer.x, dragItem.y - cy);
+      if (d < 125) {
+        dragItem.hoverTimer += dt;
+        if (dragItem.hoverTimer > 0.24) {
+          const it = dragItem;
+          dragItem = null;
+          activePointerId = null;
+          handItemToCustomer(it, it.x, it.y);
+        }
+      } else {
+        dragItem.hoverTimer = 0;
+      }
+    }
+
+    // Fix 1: Fast, lively Idle World! Starts gently at 3.6s idle -> delivers glowing item, mutates demands, buries customer, and rotates next customer continuously!
+    if (!dragItem && idleTimer > nextAutoGloveTime) {
+      if (!autoGlove && activeCustomer && activeCustomer.state === 'waiting') {
+        const matchingSlots = shelfSlots.filter(sl => isSlotMatchingBubble(sl));
+        const liveSlots = matchingSlots.length > 0 ? matchingSlots : shelfSlots.filter(sl => sl.item !== null);
+        if (liveSlots.length > 0) {
+          const sl = liveSlots[randInt(0, liveSlots.length - 1)];
+          const it = sl.item;
+          sl.item = null;
+          sl.respawnTimer = 1.4;
+          autoGlove = {
+            type: it.type,
+            muts: it.muts,
+            sx: sl.x, sy: sl.y,
+            x: sl.x, y: sl.y,
+            t: 0,
+            speed: 1.55
+          };
+        }
+      }
+      nextAutoGloveTime = idleTimer + rand(2.8, 3.9);
+    }
+
+    if (autoGlove) {
+      autoGlove.t += dt * (autoGlove.speed || 1.55);
+      const u = clamp(autoGlove.t, 0, 1);
+      const ease = u * u * (3 - 2 * u);
+      const cy = activeCustomer ? activeCustomer.y + getCustomerBurySink(activeCustomer) : 520;
+      autoGlove.x = lerp(autoGlove.sx, 640, ease);
+      autoGlove.y = lerp(autoGlove.sy, cy, ease) - Math.sin(u * Math.PI) * 115;
+      if (autoGlove.t >= 1) {
+        const finished = autoGlove;
+        autoGlove = null;
+        handItemToCustomer(finished, finished.x, finished.y);
+      }
+    }
+
+    // Update Flying Items & Shelf Collision Chain
+    for (let i = flyingItems.length - 1; i >= 0; i--) {
+      const f = flyingItems[i];
+      f.vy += 980 * dt;
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+      f.rot += f.vrot * dt;
+
+      if (f.canHitShelf && f.targetShelfId !== undefined) {
+        const sh = shelves[f.targetShelfId];
+        if (f.x > sh.x - 24 && f.x < sh.x + sh.w + 24 && Math.abs(f.y - sh.y) < 48) {
+          f.canHitShelf = false;
+          triggerShelfChain(f.targetShelfId);
+          f.vx = (640 - f.x) * 1.35;
+          f.vy = -195;
+        }
+      }
+
+      if (f.y >= f.targetY && f.vy > 0) {
+        flyingItems.splice(i, 1);
+        if (f.dest === 'customer') {
+          addItemToCustomerPile(f.type, f.muts, f.x, f.targetY, f.rot, f.countsAsReject !== false);
+        } else if (f.dest === 'counterRim') {
+          addItemToCounterRim(f.type, f.muts, f.x, f.rot);
+        } else {
+          addItemToSideMountain(f.type, f.muts, f.x, f.targetY, f.rot);
+        }
+      }
+    }
+
+    // Settle physics on pile items
+    const settleList = (arr) => {
+      for (let i = 0; i < arr.length; i++) {
+        const p = arr[i];
+        if (Math.abs(p.vy) > 0.5 || p.y < p.baseY) {
+          p.vy += 780 * dt;
+          p.x = clamp(p.x + (p.vx || 0) * dt, 70, 1210);
+          p.y += p.vy * dt;
+          p.rot += (p.vrot || 0) * dt;
+          if (p.y >= p.baseY) {
+            p.y = p.baseY;
+            p.vy = 0;
+            p.vx = 0;
+            p.vrot = 0;
+          }
+        }
+      }
+    };
+    settleList(sideMountains);
+    settleList(counterRimPile);
+    settleList(centerPileBack);
+    settleList(centerPileFront);
+
+    // Update Particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        particles.splice(i, 1);
+        continue;
+      }
+      if (p.kind === 'confetti') {
+        p.vy += 540 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.rot += p.vrot * dt;
+      } else if (p.kind === 'star' || p.kind === 'puff') {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+      } else if (p.kind === 'ring') {
+        p.r += 260 * dt;
+      }
+    }
+  }
+
+  // =========================================================
+  // Rendering: Distinct 4 Time Phases, Glowing Matching Halos, Big Piles & Slim Strips
+  // =========================================================
+  function drawBackgroundAndProps() {
+    const { phase, phaseProgress } = getPhaseInfo();
+
+    // Very distinct 4-Phase Shop Atmosphere!
+    // 0: Fresh Sunny Rose-Mint Morning | 1: Bright Bustling Golden Noon | 2: Warm Sunset Orange Haggling | 3: Deep Starry Indigo Night
+    const wallTopCols = ['#7b528c', '#8f5b7a', '#8c3b4a', '#241747'];
+    const wallBotCols = ['#4d315e', '#593654', '#521f31', '#140c2b'];
+    const wg = ctx.createLinearGradient(0, 68, 0, H);
+    wg.addColorStop(0, wallTopCols[phase]);
+    wg.addColorStop(1, wallBotCols[phase]);
+    ctx.fillStyle = wg;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle striped shop wallpaper
+    ctx.fillStyle = 'rgba(255,255,255,0.04)';
+    for (let x = 24; x < W; x += 56) {
+      ctx.fillRect(x, 72, 24, H - 72);
+    }
+
+    // Wooden floorboards
+    ctx.fillStyle = phase === 3 ? '#382019' : '#52301f';
+    ctx.fillRect(0, 745, W, 115);
+    ctx.strokeStyle = '#331d12';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 745); ctx.lineTo(W, 745);
+    ctx.stroke();
+
+    // PROP 1: Center Arched Shop Window (Unmistakable 4-Phase Sky + Sunbeams / Sunset / Stars!)
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(482, 424);
+    ctx.lineTo(482, 235);
+    ctx.arc(640, 235, 158, Math.PI, 0);
+    ctx.lineTo(798, 424);
+    ctx.closePath();
+    ctx.save();
+    ctx.clip();
+
+    const skyTops = ['#ffafcc', '#00b4d8', '#f72585', '#0b0726'];
+    const skyBots = ['#bde0fe', '#fff3b0', '#ff9e00', '#240046'];
+    const sg = ctx.createLinearGradient(0, 76, 0, 424);
+    sg.addColorStop(0, skyTops[phase]);
+    sg.addColorStop(1, skyBots[phase]);
+    ctx.fillStyle = sg;
+    ctx.fillRect(480, 75, 320, 355);
+
+    const arcA = Math.PI - phaseProgress * Math.PI;
+    const celestialX = 640 - Math.cos(arcA) * 105;
+    const celestialY = 325 - Math.sin(arcA) * 155;
+    if (phase === 0) {
+      // Morning rising sun + flying morning birds
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath(); ctx.arc(celestialX, celestialY, 28, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#5c3b6e';
+      ctx.lineWidth = 2.5;
+      for (let b = 0; b < 3; b++) {
+        const bx = 505 + ((gameTime * 35 + b * 75) % 270);
+        const by = 165 + b * 18 + Math.sin(gameTime * 6 + b) * 5;
+        ctx.beginPath();
+        ctx.arc(bx - 6, by, 6, Math.PI, 0);
+        ctx.arc(bx + 6, by, 6, Math.PI, 0);
+        ctx.stroke();
+      }
+    } else if (phase === 1) {
+      // Bright Noon radiant sun
+      ctx.fillStyle = 'rgba(255, 245, 160, 0.35)';
+      ctx.beginPath(); ctx.arc(celestialX, celestialY, 48, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffee65';
+      ctx.beginPath(); ctx.arc(celestialX, celestialY, 32, 0, Math.PI * 2); ctx.fill();
+    } else if (phase === 2) {
+      // Huge Glowing Evening Sunset Sun
+      ctx.fillStyle = 'rgba(255, 120, 0, 0.35)';
+      ctx.beginPath(); ctx.arc(celestialX, celestialY + 25, 56, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ff5400';
+      ctx.beginPath(); ctx.arc(celestialX, celestialY + 25, 38, 0, Math.PI * 2); ctx.fill();
+    } else {
+      // Night Twinkling Stars + Shooting Star + Crescent Moon
+      props.stars.forEach(st => {
+        const tw = 0.4 + 0.6 * Math.sin(gameTime * 4 + st.p);
+        ctx.fillStyle = `rgba(255,250,200,${tw})`;
+        ctx.beginPath(); ctx.arc(st.x, st.y, st.s, 0, Math.PI * 2); ctx.fill();
+      });
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath(); ctx.arc(celestialX, celestialY, 26, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#140836';
+      ctx.beginPath(); ctx.arc(celestialX + 10, celestialY - 5, 22, 0, Math.PI * 2); ctx.fill();
+    }
+
+    if (phase < 3) {
+      ctx.fillStyle = phase === 2 ? 'rgba(255,205,150,0.78)' : 'rgba(255,255,255,0.85)';
+      const cx1 = 480 + ((gameTime * 22) % 340);
+      ctx.beginPath();
+      ctx.arc(cx1, 185, 20, 0, Math.PI * 2);
+      ctx.arc(cx1 + 18, 182, 24, 0, Math.PI * 2);
+      ctx.arc(cx1 + 36, 187, 18, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Town roofs outside window (lit windows at Night!)
+    ctx.fillStyle = phase === 3 ? '#24124a' : (phase === 2 ? '#6e2842' : '#659b8a');
+    [[490, 358, 65], [555, 344, 70], [685, 352, 65], [745, 340, 60]].forEach(([bx, by, bw]) => {
+      ctx.fillRect(bx, by, bw, 80);
+      ctx.beginPath();
+      ctx.moveTo(bx - 5, by); ctx.lineTo(bx + bw * 0.5, by - 26); ctx.lineTo(bx + bw + 5, by);
+      ctx.closePath(); ctx.fill();
+      if (phase >= 2) {
+        ctx.fillStyle = '#ffd166';
+        ctx.fillRect(bx + 14, by + 16, 12, 16);
+        ctx.fillRect(bx + 34, by + 16, 12, 16);
+        ctx.fillStyle = phase === 3 ? '#24124a' : '#6e2842';
+      }
+    });
+
+    if (phase === 1 || phase === 2) {
+      for (let i = 0; i < 4; i++) {
+        const px = 470 + (((gameTime * (55 + i * 18)) + i * 85) % 350);
+        const py = 402 + Math.abs(Math.sin(gameTime * 9 + i)) * -7;
+        ctx.fillStyle = 'rgba(45,20,38,0.5)';
+        ctx.beginPath(); ctx.arc(px, py, 13, 0, Math.PI * 2); ctx.fill();
+        ctx.fillRect(px - 10, py + 10, 20, 24);
+      }
+    }
+    ctx.restore();
+
+    ctx.strokeStyle = '#6f4528';
+    ctx.lineWidth = 10;
+    ctx.stroke();
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(640, 78); ctx.lineTo(640, 424);
+    ctx.moveTo(482, 276); ctx.lineTo(798, 276);
+    ctx.stroke();
+    ctx.restore();
+
+    // Window Light Shaft into Shop (Morning / Noon / Evening sunbeams, Night moon glow)
+    ctx.save();
+    const beamCols = [
+      'rgba(255, 225, 235, 0.09)',
+      'rgba(255, 248, 185, 0.13)',
+      'rgba(255, 140, 75, 0.15)',
+      'rgba(130, 150, 255, 0.09)'
+    ];
+    ctx.fillStyle = beamCols[phase];
+    ctx.beginPath();
+    ctx.moveTo(490, 424);
+    ctx.lineTo(790, 424);
+    ctx.lineTo(900, 745);
+    ctx.lineTo(380, 745);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // PROP 2: Antique Sun/Moon 4-Phase Wall Clock (Tappable to jump phase!)
+    ctx.save();
+    ctx.translate(412, 156);
+    const cScale = 1 + props.phaseFlash * 0.22;
+    ctx.scale(cScale, cScale);
+    ctx.fillStyle = '#c98a4b';
+    ctx.strokeStyle = '#3b2316';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath(); ctx.arc(0, 0, 38, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fff8eb';
+    ctx.beginPath(); ctx.arc(0, 0, 30, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    const pCols = ['#ffafcc', '#00b4d8', '#ff7b00', '#5a189a'];
+    pCols.forEach((col, idx) => {
+      const a = -Math.PI * 0.5 + idx * Math.PI * 0.5;
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(Math.cos(a) * 20, Math.sin(a) * 20, idx === phase ? 7 : 4.2, 0, Math.PI * 2); ctx.fill();
+    });
+    const clockAngle = -Math.PI * 0.5 + ((phase + phaseProgress) / 4) * Math.PI * 2;
+    ctx.strokeStyle = '#3b2316';
+    ctx.lineWidth = 3.4;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.cos(clockAngle) * 21, Math.sin(clockAngle) * 21); ctx.stroke();
+    ctx.restore();
+
+    // PROP 3: Moving-Eye Portrait Frame
+    ctx.save();
+    ctx.translate(868, 156);
+    ctx.fillStyle = '#d4a359';
+    ctx.strokeStyle = '#3b2316';
+    ctx.lineWidth = 3.5;
+    rr(ctx, -32, -38, 64, 76, 10);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#4a355c';
+    rr(ctx, -24, -30, 48, 60, 5);
+    ctx.fill();
+    ctx.fillStyle = '#ffe5d9';
+    ctx.beginPath(); ctx.arc(0, -2, 15, 0, Math.PI * 2); ctx.fill();
+    const trackX = dragItem ? dragItem.x : (activeCustomer ? activeCustomer.x : 640);
+    const trackY = dragItem ? dragItem.y : 520;
+    const lookAng = Math.atan2(trackY - 156, trackX - 868);
+    [-6, 6].forEach(ex => {
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(ex, -4, 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#1d1226';
+      ctx.beginPath(); ctx.arc(ex + Math.cos(lookAng) * 2, -4 + Math.sin(lookAng) * 2, 2.2, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.restore();
+
+    // PROP 4: Swaying Magic Tapestry Banner
+    ctx.save();
+    ctx.translate(420, 305);
+    ctx.rotate(Math.sin(gameTime * 1.8) * 0.04);
+    ctx.fillStyle = '#9d4edd';
+    ctx.strokeStyle = '#ffd166';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(-20, 0); ctx.lineTo(20, 0); ctx.lineTo(20, 52); ctx.lineTo(0, 68); ctx.lineTo(-20, 52);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    drawStar(ctx, 0, 30, 8, 5, '#ffd166');
+    ctx.restore();
+
+    // PROP 5: Hanging Shop Door Bell
+    ctx.save();
+    ctx.translate(396, 238);
+    ctx.rotate(props.bellAngle);
+    ctx.strokeStyle = '#3b2316';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 16); ctx.stroke();
+    ctx.fillStyle = '#ffd166';
+    ctx.beginPath();
+    ctx.arc(0, 26, 13, Math.PI, 0);
+    ctx.lineTo(17, 40); ctx.lineTo(-17, 40);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+
+    // PROP 6: Bubbling Alchemy Flask
+    ctx.save();
+    ctx.translate(866, 320);
+    ctx.fillStyle = '#6f4528';
+    rr(ctx, -24, 22, 48, 10, 4); ctx.fill();
+    ctx.fillStyle = 'rgba(114, 239, 221, 0.38)';
+    ctx.strokeStyle = '#d9f4ff';
+    ctx.lineWidth = 2.5;
+    rr(ctx, -15, -26, 30, 48, 13);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#72efdd';
+    props.alchemyBubbles.forEach(b => {
+      ctx.beginPath();
+      ctx.arc(b.x * 0.6, 15 - b.y * 34, b.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.restore();
+
+    // PROP 7: Perching Shop Chameleon
+    ctx.save();
+    ctx.translate(205, 134);
+    ctx.strokeStyle = '#6f4528';
+    ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.moveTo(-45, 16); ctx.lineTo(48, 12); ctx.stroke();
+    if (props.geckoTongue > 0) {
+      ctx.strokeStyle = '#ff70a6';
+      ctx.lineWidth = 3;
+      const len = Math.sin(props.geckoTongue * Math.PI) * 42;
+      ctx.beginPath(); ctx.moveTo(22, -2); ctx.lineTo(22 + len, -10); ctx.stroke();
+    }
+    ctx.fillStyle = '#80ed99';
+    ctx.strokeStyle = '#2b1a10';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.ellipse(0, 2, 24, 14, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(-24, 8, 9, 0, Math.PI * 1.5); ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(14, -2, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    if (Math.sin(gameTime * 2.5) < 0.94) {
+      ctx.fillStyle = '#111';
+      ctx.beginPath(); ctx.arc(15, -2, 2.5, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+
+    // PROP 8: Hanging Potted Ivy Basket
+    ctx.save();
+    ctx.translate(96, 76);
+    ctx.rotate(Math.sin(gameTime * 1.5) * 0.05);
+    ctx.strokeStyle = '#8d5524';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-16, 30); ctx.moveTo(0, 0); ctx.lineTo(16, 30); ctx.stroke();
+    ctx.fillStyle = '#c97b4b';
+    rr(ctx, -20, 28, 40, 22, 8); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#38b000';
+    [-18, -6, 8, 19].forEach((lx, i) => {
+      ctx.beginPath(); ctx.arc(lx, 28 + (i % 2) * 9, 10, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.restore();
+
+    // PROP 9: High Antique Spellbook Stack
+    ctx.save();
+    const bs = props.bookShake > 0 ? Math.sin(gameTime * 45) * 5 : 0;
+    ctx.translate(1076 + bs, 140);
+    ctx.fillStyle = '#6f4528';
+    ctx.strokeStyle = '#3b2316';
+    ctx.lineWidth = 2.5;
+    rr(ctx, -46, 12, 92, 10, 4); ctx.fill(); ctx.stroke();
+    [['#e63946', -34, 0, 68], ['#3a86ff', -30, -13, 60], ['#ffb703', -26, -26, 54]].forEach(([col, bx, by, bw]) => {
+      ctx.fillStyle = col;
+      rr(ctx, bx, by, bw, 13, 3); ctx.fill(); ctx.stroke();
+    });
+    ctx.restore();
+
+    // PROP 10: Glowing String Bulb Garland (Warm halos at Evening & Night!)
+    ctx.save();
+    ctx.strokeStyle = '#3b2316';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(350, 78);
+    ctx.quadraticCurveTo(640, 122, 930, 78);
+    ctx.stroke();
+    const bulbGlow = phase >= 2 ? 1.0 : 0.45;
+    const bCols = ['#ffd166', '#ff70a6', '#72efdd', '#ff9f1c'];
+    for (let i = 1; i <= 7; i++) {
+      const u = i / 8;
+      const bx = lerp(350, 930, u);
+      const by = (1 - u) * (1 - u) * 78 + 2 * (1 - u) * u * 122 + u * u * 78;
+      ctx.fillStyle = bCols[i % bCols.length];
+      ctx.globalAlpha = bulbGlow;
+      ctx.beginPath(); ctx.arc(bx, by + 7, 7.5, 0, Math.PI * 2); ctx.fill();
+      if (phase >= 2) {
+        ctx.globalAlpha = phase === 3 ? 0.36 : 0.25;
+        ctx.beginPath(); ctx.arc(bx, by + 7, 20, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    // PROP 11: Swinging Brass Chandelier
+    ctx.save();
+    ctx.translate(640, 70);
+    ctx.rotate(props.chandelierAngle);
+    ctx.strokeStyle = '#d4a359';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(0, 36);
+    ctx.moveTo(-46, 36); ctx.quadraticCurveTo(0, 50, 46, 36);
+    ctx.stroke();
+    [-46, 0, 46].forEach(lx => {
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath(); ctx.arc(lx, 28, 8.5, 0, Math.PI * 2); ctx.fill();
+      if (phase >= 2) {
+        ctx.fillStyle = phase === 3 ? 'rgba(255, 232, 130, 0.38)' : 'rgba(255, 210, 120, 0.26)';
+        ctx.beginPath(); ctx.arc(lx, 28, 24, 0, Math.PI * 2); ctx.fill();
+      }
+    });
+    ctx.restore();
+
+    // PROPS 12..17: 6 Wide Wooden Display Shelves
+    for (let s = 0; s < shelves.length; s++) {
+      const sh = shelves[s];
+      const sx = sh.shake > 0 ? Math.sin(gameTime * 55 + s) * 7 : 0;
+      const sy = sh.shake > 0 ? Math.cos(gameTime * 48 + s) * 3 : 0;
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.fillStyle = '#5c3720';
+      ctx.strokeStyle = '#331c0e';
+      ctx.lineWidth = 3;
+      rr(ctx, sh.x + 24, sh.y + 10, 15, 22, 4); ctx.fill(); ctx.stroke();
+      rr(ctx, sh.x + sh.w - 39, sh.y + 10, 15, 22, 4); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#8f5934';
+      rr(ctx, sh.x, sh.y, sh.w, 18, 8);
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+
+    // Fix 3: Draw LARGE Shelf Items (baseR = 44!) + Bright Pulsing Glowing Rings around Matching Items!
+    for (let i = 0; i < shelfSlots.length; i++) {
+      const sl = shelfSlots[i];
+      if (!sl.item) continue;
+      const sh = shelves[sl.shelfId];
+      const sx = sh.shake > 0 ? Math.sin(gameTime * 55 + sl.shelfId) * 7 : 0;
+      const ix = sl.x + sx;
+      const iy = sl.y;
+      const matched = isSlotMatchingBubble(sl);
+
+      if (matched) {
+        // Radiant Pulsing Double Golden-Cyan Halo + Rotating Sparkles so 5yo immediately sees what to drag!
+        const pulse = 0.5 + 0.5 * Math.sin(gameTime * 7.5 + sl.slotId);
+        const ringR = 52 + pulse * 9;
+        ctx.save();
+        const rg = ctx.createRadialGradient(ix, iy, 12, ix, iy, ringR + 14);
+        rg.addColorStop(0, 'rgba(255, 248, 165, 0.65)');
+        rg.addColorStop(0.65, 'rgba(255, 210, 75, 0.35)');
+        rg.addColorStop(1, 'rgba(255, 210, 75, 0)');
+        ctx.fillStyle = rg;
+        ctx.beginPath(); ctx.arc(ix, iy, ringR + 14, 0, Math.PI * 2); ctx.fill();
+
+        ctx.strokeStyle = '#ffe66d';
+        ctx.lineWidth = 5.5;
+        ctx.beginPath(); ctx.arc(ix, iy, ringR, 0, Math.PI * 2); ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([10, 8]);
+        ctx.lineDashOffset = -gameTime * 42;
+        ctx.beginPath(); ctx.arc(ix, iy, ringR - 7, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+
+        for (let sp = 0; sp < 3; sp++) {
+          const a = gameTime * 2.4 + sp * (Math.PI * 2 / 3);
+          drawStar(ctx, ix + Math.cos(a) * (ringR + 2), iy + Math.sin(a) * (ringR + 2), 7, 4, '#fff9b0');
+        }
+        ctx.restore();
+      }
+
+      const bounceY = matched ? Math.sin(gameTime * 6.5 + sl.slotId) * -4 : 0;
+      drawMutatedItem(ctx, sl.item.type, sl.item.muts, ix, iy + bounceY, 44 * sl.popScale, 0, gameTime);
+    }
+
+    // PROP 18: Floor Umbrella Barrel
+    ctx.save();
+    const brs = props.barrelShake > 0 ? Math.sin(gameTime * 50) * 5 : 0;
+    ctx.translate(46 + brs, 775);
+    ctx.fillStyle = '#7f4f24';
+    ctx.strokeStyle = '#331c0e';
+    ctx.lineWidth = 3;
+    rr(ctx, -24, -36, 48, 66, 10);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffb703';
+    ctx.fillRect(-24, -14, 48, 7);
+    ctx.restore();
+
+    // PROP 19: Floor Treasure Crate
+    ctx.save();
+    const crs = props.crateShake > 0 ? Math.sin(gameTime * 50) * 5 : 0;
+    ctx.translate(1234 + crs, 780);
+    ctx.fillStyle = '#8d5524';
+    ctx.strokeStyle = '#331c0e';
+    ctx.lineWidth = 3;
+    rr(ctx, -26, -32, 52, 58, 8);
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawCustomerSpeechBubble() {
+    if (!activeCustomer || activeCustomer.state !== 'waiting') return;
+    const { phase } = getPhaseInfo();
+    const bx = 795;
+    const by = 320;
+    const r = 104 * activeCustomer.bubblePop;
+
+    ctx.save();
+    ctx.translate(bx, by);
+
+    // Matching golden aura around speech bubble to visually connect with the glowing shelf item!
+    const pulse = 0.5 + 0.5 * Math.sin(gameTime * 7.5);
+    ctx.strokeStyle = 'rgba(255, 230, 109, 0.55)';
+    ctx.lineWidth = 7 + pulse * 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Bubble tail pointing to customer
+    ctx.fillStyle = '#fffdf7';
+    ctx.strokeStyle = '#3b2316';
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(-56, 60);
+    ctx.lineTo(-108, 140);
+    ctx.lineTo(-18, 82);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    if (phase === 2) {
+      // Evening Haggling: Twin Items + Bargain Balance Scale Icon
+      drawMutatedItem(ctx, activeCustomer.itemType, activeCustomer.muts, -32, -2, 38, 0, gameTime);
+      drawMutatedItem(ctx, activeCustomer.secondaryItemType, activeCustomer.muts, 36, 6, 30, 0, gameTime);
+      ctx.strokeStyle = '#e09f3e';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(-24, -60); ctx.lineTo(24, -60);
+      ctx.moveTo(0, -74); ctx.lineTo(0, -48);
+      ctx.stroke();
+    } else {
+      drawMutatedItem(ctx, activeCustomer.itemType, activeCustomer.muts, 0, -4, 48, 0, gameTime);
+    }
+
+    // Pictorial Trait Badges around bottom arc of bubble (Zero Text!)
+    const badges = mutsToBadgeList(activeCustomer.muts);
+    const n = badges.length;
+    for (let i = 0; i < n; i++) {
+      const a = Math.PI * 0.5 + (i - (n - 1) * 0.5) * 0.44;
+      const mx = Math.cos(a) * (r - 3);
+      const my = Math.sin(a) * (r - 3);
+      drawMutBadge(ctx, badges[i], mx, my, 19);
+    }
+
+    ctx.restore();
+  }
+
+  function drawCounterAndCounterProps() {
+    // PROP 20: Main Carved Shop Counter
+    ctx.save();
+    ctx.fillStyle = '#7a4928';
+    ctx.strokeStyle = '#331c0e';
+    ctx.lineWidth = 4;
+    rr(ctx, 392, 650, 496, 210, 14);
+    ctx.fill(); ctx.stroke();
+
+    ctx.fillStyle = '#63391d';
+    [422, 576, 730].forEach(px => {
+      rr(ctx, px, 686, 128, 134, 10);
+      ctx.fill(); ctx.stroke();
+    });
+
+    ctx.fillStyle = '#c1121f';
+    rr(ctx, 545, 646, 190, 34, 6);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffd166';
+    ctx.fillRect(552, 674, 176, 6);
+
+    ctx.fillStyle = '#9c6239';
+    rr(ctx, 378, 636, 524, 24, 10);
+    ctx.fill(); ctx.stroke();
+
+    // Brass Cash Register
+    ctx.save();
+    const rPop = Math.sin(props.registerPop * Math.PI) * 10;
+    ctx.translate(438, 636 - rPop);
+    ctx.fillStyle = '#e0a938';
+    ctx.strokeStyle = '#331c0e';
+    ctx.lineWidth = 3;
+    rr(ctx, -28, -38, 56, 38, 8);
+    ctx.fill(); ctx.stroke();
+    rr(ctx, -18, -54, 36, 18, 5);
+    ctx.fill(); ctx.stroke();
+    if (props.registerPop > 0.1) {
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath(); ctx.arc(0, -64, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    ctx.restore();
+
+    // Magic Crystal Service Bell
+    ctx.save();
+    const bPop = Math.sin(props.crystalBellPop * Math.PI) * 9;
+    ctx.translate(842, 636 - bPop);
+    ctx.fillStyle = '#72efdd';
+    ctx.strokeStyle = '#331c0e';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(0, -6, 22, Math.PI, 0); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffd166';
+    rr(ctx, -25, -6, 50, 8, 4); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, -31, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  // Fix 2: Slimmed Top Strip (NO empty placeholder circles! Large buried customer faces!) + Slim Readable Left Mountain Bar!
+  function drawTopHUDAndAccumulationTotem() {
+    // 1) Compact Overcooked-Style Hanging Order Ticket Rail (Top Left)
+    ctx.save();
+    ctx.fillStyle = '#5c3720';
+    ctx.strokeStyle = '#2d180c';
+    ctx.lineWidth = 2.6;
+    rr(ctx, 28, 8, 446, 10, 5);
+    ctx.fill(); ctx.stroke();
+
+    const { phase } = getPhaseInfo();
+    const visibleTickets = phase === 0 ? 2 : (phase === 1 ? 4 : (phase === 2 ? 3 : 4));
+    for (let i = 0; i < Math.min(visibleTickets, ticketQueue.length); i++) {
+      const tk = ticketQueue[i];
+      const tx = 36 + i * 108;
+      const ty = 15;
+      const sc = i === 0 ? 1 + tk.pulse * 0.14 : 0.9;
+      ctx.save();
+      ctx.translate(tx + 46, ty + 30);
+      ctx.scale(sc, sc);
+
+      ctx.fillStyle = i === 0 ? '#fffdf5' : '#f4ece1';
+      ctx.strokeStyle = i === 0 ? '#e09f3e' : '#5c3720';
+      ctx.lineWidth = i === 0 ? 3.2 : 2.2;
+      rr(ctx, -44, -26, 88, 54, 9);
+      ctx.fill(); ctx.stroke();
+
+      ctx.fillStyle = '#c98a4b';
+      rr(ctx, -7, -33, 14, 11, 3);
+      ctx.fill(); ctx.stroke();
+
+      const showType = (i === 0 && activeCustomer) ? activeCustomer.type : tk.custType;
+      const showItem = (i === 0 && activeCustomer) ? activeCustomer.itemType : tk.itemType;
+      const showMuts = (i === 0 && activeCustomer) ? activeCustomer.muts : tk.muts;
+      drawCustomerHead(ctx, showType, -20, -3, 0.34, 'idle', gameTime);
+      drawMutatedItem(ctx, showItem, showMuts, 20, -2, 16, 0, gameTime);
+
+      const ratio = clamp(1 - tk.timer / tk.maxTime, 0, 1);
+      ctx.fillStyle = '#e5d5c5';
+      rr(ctx, -35, 16, 70, 6, 3);
+      ctx.fill();
+      ctx.fillStyle = ratio > 0.5 ? '#52b788' : (ratio > 0.22 ? '#ffb703' : '#ff6b6b');
+      rr(ctx, -35, 16, Math.max(6, 70 * ratio), 6, 3);
+      ctx.fill();
+
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // 2) Slim Dynamic-Width Buried Customer Face Collection Strip (Top Right)
+    // NO empty gray circles! Slim height (50px), and BIG expressive buried customer heads overflowing out of the slim ribbon!
+    ctx.save();
+    const maxVisible = 11;
+    const shown = buriedCollection.slice(-maxVisible);
+    const spacing = 66;
+    const stripW = Math.max(116, 56 + shown.length * spacing);
+    const stripX = 504;
+    const stripY = 12;
+    const stripH = 48;
+
+    ctx.fillStyle = '#fff6e8';
+    ctx.strokeStyle = '#e09f3e';
+    ctx.lineWidth = 3.2;
+    rr(ctx, stripX, stripY, Math.min(758, stripW), stripH, 24);
+    ctx.fill(); ctx.stroke();
+
+    for (let i = 0; i < shown.length; i++) {
+      const entry = shown[i];
+      const bx = stripX + 42 + i * spacing;
+      const by = stripY + stripH * 0.5;
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(entry.bounce, entry.bounce);
+
+      // Soft warm medallion behind large head
+      ctx.fillStyle = '#ffe3ec';
+      ctx.strokeStyle = '#ffb703';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.arc(0, 0, 26, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+      // Big clearly-readable squished customer face (0.56 scale = ~54px wide!)
+      drawCustomerHead(ctx, entry.type, 0, -3, 0.56, 'buried', gameTime);
+
+      // Mini pile of 3 items tucked right under their chin!
+      ctx.save();
+      ctx.translate(-15, 17); drawBaseItem(ctx, entry.collarItems[0], 9.5);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(15, 17); drawBaseItem(ctx, entry.collarItems[1], 9.5);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(0, 20); drawBaseItem(ctx, entry.collarItems[2], 10);
+      ctx.restore();
+
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // 3) Slim Left Mountain-Height Gauge (12px slim bar + stacked mini-item icons climbing upward so accumulation is crystal clear!)
+    ctx.save();
+    const gx = 16;
+    const gy = 235;
+    const gh = 360;
+    ctx.fillStyle = 'rgba(255, 246, 232, 0.92)';
+    ctx.strokeStyle = '#6f4528';
+    ctx.lineWidth = 2.4;
+    rr(ctx, gx - 6, gy, 12, gh, 6);
+    ctx.fill(); ctx.stroke();
+
+    // Fills briskly (full at 34 items) so kids see real progress in a short session!
+    const fillRatio = clamp(totalRejectedCount / 34, 0.14, 1);
+    const fillH = gh * fillRatio;
+    const fillTopY = gy + gh - fillH;
+    const fg = ctx.createLinearGradient(0, gy + gh, 0, gy);
+    fg.addColorStop(0, '#52b788');
+    fg.addColorStop(0.5, '#ffb703');
+    fg.addColorStop(1, '#ff4d94');
+    ctx.fillStyle = fg;
+    rr(ctx, gx - 4, fillTopY, 8, fillH, 4);
+    ctx.fill();
+
+    // Stacked mini item icons climbing up along the filled portion + peaking customer crown marker at top of fill!
+    const iconSteps = Math.max(1, Math.min(9, Math.floor(fillH / 38)));
+    for (let k = 0; k < iconSteps; k++) {
+      const iy = gy + gh - 18 - k * 38;
+      ctx.save();
+      ctx.translate(gx + 6, iy);
+      drawBaseItem(ctx, (k * 3) % ITEM_TYPE_COUNT, 10);
+      ctx.restore();
+    }
+    // Bouncing mini pile-top star badge riding the current height of the mountain!
+    drawStar(ctx, gx, fillTopY, 11 + Math.sin(gameTime * 6) * 2, 5, '#ffe66d');
+    ctx.restore();
+  }
+
+  function drawPilesAndCharacters() {
+    // Persistent Side Mountains flanking the counter
+    for (let i = 0; i < sideMountains.length; i++) {
+      const p = sideMountains[i];
+      drawMutatedItem(ctx, p.type, p.muts, p.x, p.y, 33, p.rot, gameTime);
+    }
+
+    // Back half of customer counter pile
+    for (let i = 0; i < centerPileBack.length; i++) {
+      const p = centerPileBack[i];
+      drawMutatedItem(ctx, p.type, p.muts, p.x, p.y, 35, p.rot, gameTime);
+    }
+
+    // Active Picky Customer (progressively sinks as items pile up!)
+    if (activeCustomer) {
+      const { phase } = getPhaseInfo();
+      ctx.save();
+      ctx.translate(0, activeCustomer.enterY);
+      drawCustomerFull(ctx, activeCustomer, gameTime, phase === 2);
+      ctx.restore();
+    }
+
+    // Counter wood body
+    drawCounterAndCounterProps();
+
+    // Persistent Counter-Front / Counter-Rim Mountain!
+    for (let i = 0; i < counterRimPile.length; i++) {
+      const p = counterRimPile[i];
+      drawMutatedItem(ctx, p.type, p.muts, p.x, p.y, 34, p.rot, gameTime);
+    }
+
+    // Front half of customer counter pile (buries customer's torso & shoulders!)
+    for (let i = 0; i < centerPileFront.length; i++) {
+      const p = centerPileFront[i];
+      drawMutatedItem(ctx, p.type, p.muts, p.x, p.y, 36, p.rot, gameTime);
+    }
+
+    // When buried (or 75%+ buried), draw customer's squished face peeking out right above the piled items!
+    if (activeCustomer && (activeCustomer.state === 'buried' || activeCustomer.rejectCount >= activeCustomer.buryGoal - 1)) {
+      const sink = getCustomerBurySink(activeCustomer);
+      const expr = activeCustomer.state === 'buried' ? 'buried' : (activeCustomer.rejectTimer > 0 ? 'reject' : 'buried');
+      drawCustomerHead(ctx, activeCustomer.type, activeCustomer.x, activeCustomer.y + sink - 2, 1.18, expr, gameTime);
+    }
+
+    // Customer Speech Bubble
+    drawCustomerSpeechBubble();
+
+    // Mid-air Flying / Knocked Items
+    for (let i = 0; i < flyingItems.length; i++) {
+      const f = flyingItems[i];
+      drawMutatedItem(ctx, f.type, f.muts, f.x, f.y, 36, f.rot, gameTime);
+    }
+
+    // Autonomous Helper Glove
+    if (autoGlove) {
+      drawMutatedItem(ctx, autoGlove.type, autoGlove.muts, autoGlove.x, autoGlove.y, 42, 0, gameTime);
+      ctx.save();
+      ctx.translate(autoGlove.x + 18, autoGlove.y - 22);
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#3b2316';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0, 0, 15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+
+    // Player Dragged Item (Big & tactile!)
+    if (dragItem) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(20, 10, 28, 0.30)';
+      ctx.beginPath();
+      ctx.ellipse(dragItem.x, dragItem.y + 48, 36, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      drawMutatedItem(ctx, dragItem.type, dragItem.muts, dragItem.x, dragItem.y, 48, Math.sin(gameTime * 10) * 0.08, gameTime);
+    }
+
+    // Particles
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      const alpha = clamp(p.life / p.maxLife, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (p.kind === 'star') {
+        drawStar(ctx, p.x, p.y, p.r, 4, p.col);
+      } else if (p.kind === 'puff') {
+        ctx.fillStyle = p.col;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r * (1.3 - alpha * 0.4), 0, Math.PI * 2); ctx.fill();
+      } else if (p.kind === 'ring') {
+        ctx.strokeStyle = p.col;
+        ctx.lineWidth = 4.5;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.stroke();
+      } else if (p.kind === 'confetti') {
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.col;
+        ctx.fillRect(-6, -4, 12, 8);
+      }
+      ctx.restore();
+    }
+  }
+
+  function render() {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#1d1226';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+    ctx.beginPath();
+    ctx.rect(0, 0, W, H);
+    ctx.clip();
+
+    drawBackgroundAndProps();
+    drawPilesAndCharacters();
+    drawTopHUDAndAccumulationTotem();
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // Main Animation Loop
+  // =========================================================
+  let lastTs = performance.now();
+  function frame(ts) {
+    const rawDt = (ts - lastTs) * 0.001;
+    lastTs = ts;
+    const dt = clamp(rawDt, 0.001, 0.05);
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
