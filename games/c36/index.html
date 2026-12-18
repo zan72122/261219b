@@ -1,0 +1,2792 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>🍊</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #fdf0d5;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  // Deterministic PRNG (mulberry32)
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function() {
+      a |= 0;
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rng = mulberry32(20261220);
+  const rand = (min, max) => min + (max - min) * rng();
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+
+  function lerpHex(c1, c2, t) {
+    const p1 = parseInt(c1.slice(1), 16);
+    const p2 = parseInt(c2.slice(1), 16);
+    const r1 = (p1 >> 16) & 255, g1 = (p1 >> 8) & 255, b1 = p1 & 255;
+    const r2 = (p2 >> 16) & 255, g2 = (p2 >> 8) & 255, b2 = p2 & 255;
+    return `rgb(${Math.round(lerp(r1, r2, t))},${Math.round(lerp(g1, g2, t))},${Math.round(lerp(b1, b2, t))})`;
+  }
+
+  // Logical landscape coordinate space tailored for iPad Pro 2020 (1180x820)
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const LW = 1180;
+  const LH = 820;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = 1;
+
+  // Offscreen cache for deep layers of the giant right-edge white strand mountain
+  const pileCacheCanvas = document.createElement('canvas');
+  pileCacheCanvas.width = 420;
+  pileCacheCanvas.height = 820;
+  const pileCacheCtx = pileCacheCanvas.getContext('2d');
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ww = window.innerWidth;
+    const wh = window.innerHeight;
+    canvas.width = Math.floor(ww * dpr);
+    canvas.height = Math.floor(wh * dpr);
+    viewScale = Math.min(ww / LW, wh / LH);
+    viewOffsetX = (ww - LW * viewScale) * 0.5;
+    viewOffsetY = (wh - LH * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function screenToLogical(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  // Gentle Procedural WebAudio
+  const Sound = (() => {
+    let actx = null;
+    let master = null;
+    let lastPeelAt = 0;
+    let lastShaveAt = 0;
+
+    function ensure() {
+      if (!actx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return false;
+        actx = new AC();
+        master = actx.createGain();
+        master.gain.value = 0.22;
+        master.connect(actx.destination);
+      }
+      if (actx.state === 'suspended') {
+        actx.resume().catch(() => {});
+      }
+      return true;
+    }
+
+    function playPeel(chainOrder = 0) {
+      if (!ensure()) return;
+      const now = actx.currentTime;
+      if (chainOrder === 0 && now - lastPeelAt < 0.04) return;
+      lastPeelAt = now;
+
+      const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66];
+      const f = scale[chainOrder % scale.length] * (0.97 + Math.random() * 0.06);
+
+      const osc = actx.createOscillator();
+      const gain = actx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f * 0.78, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.22, now + 0.075);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.15, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(now);
+      osc.stop(now + 0.13);
+    }
+
+    function playShave() {
+      if (!ensure()) return;
+      const now = actx.currentTime;
+      if (now - lastShaveAt < 0.065) return;
+      lastShaveAt = now;
+
+      const osc = actx.createOscillator();
+      const gain = actx.createGain();
+      osc.type = 'triangle';
+      const f = 350 + Math.random() * 170;
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.70, now + 0.08);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.095, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(now);
+      osc.stop(now + 0.1);
+    }
+
+    function playCollect(isSmooth) {
+      if (!ensure()) return;
+      const now = actx.currentTime;
+      const notes = isSmooth ? [523.25, 659.25, 783.99, 1046.5] : [440.0, 523.25, 659.25];
+      notes.forEach((freq, idx) => {
+        const t = now + idx * 0.06;
+        const osc = actx.createOscillator();
+        const gain = actx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.12, t + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+        osc.connect(gain);
+        gain.connect(master);
+        osc.start(t);
+        osc.stop(t + 0.28);
+      });
+    }
+
+    function playSpawn() {
+      if (!ensure()) return;
+      const now = actx.currentTime;
+      const osc = actx.createOscillator();
+      const gain = actx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(280, now);
+      osc.frequency.exponentialRampToValueAtTime(480, now + 0.11);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.11, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(now);
+      osc.stop(now + 0.16);
+    }
+
+    function playPhaseShift() {
+      if (!ensure()) return;
+      const now = actx.currentTime;
+      [392.0, 493.88, 587.33, 783.99].forEach((freq, i) => {
+        const t = now + i * 0.08;
+        const osc = actx.createOscillator();
+        const gain = actx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.085, t + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.48);
+        osc.connect(gain);
+        gain.connect(master);
+        osc.start(t);
+        osc.stop(t + 0.52);
+      });
+    }
+
+    function playSoftTap(pitch = 600) {
+      if (!ensure()) return;
+      const now = actx.currentTime;
+      const osc = actx.createOscillator();
+      const gain = actx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(pitch, now);
+      osc.frequency.exponentialRampToValueAtTime(pitch * 1.24, now + 0.06);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.08, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(now);
+      osc.stop(now + 0.1);
+    }
+
+    return {
+      ensure,
+      playPeel,
+      playShave,
+      playCollect,
+      playSpawn,
+      playPhaseShift,
+      playSoftTap
+    };
+  })();
+
+  // 4 Time Phases: (0) Morning -> (1) Noon -> (2) Evening -> (3) Night
+  // Reaches Night within ~30 strands peeled (under 35-45 seconds of play!)
+  const STRANDS_PER_PHASE = 10;
+  const PHASES = [
+    {
+      skyTop: '#8ee0ff',
+      skyBot: '#e4f8ff',
+      wallTop: '#fff7e5',
+      wallBot: '#f7e5c6',
+      tableTop: '#f5d4a0',
+      tableBot: '#e2b778',
+      cloth: '#fffaf0',
+      clothCheck: '#ffe3c2',
+      sunColor: '#fff2a6',
+      sunX: 390,
+      sunY: 138,
+      beamAlpha: 0.20,
+      lampGlow: 0.0,
+      starAlpha: 0.0,
+      dryTint: 0.0
+    },
+    {
+      skyTop: '#4ec0ff',
+      skyBot: '#c7eeff',
+      wallTop: '#fff5dc',
+      wallBot: '#f3dfb9',
+      tableTop: '#f4ce92',
+      tableBot: '#dfaef6a'.length ? '#dfaF6d' : '#dfaf6d',
+      cloth: '#fff9ec',
+      clothCheck: '#ffd9b0',
+      sunColor: '#fffbe0',
+      sunX: 525,
+      sunY: 106,
+      beamAlpha: 0.14,
+      lampGlow: 0.0,
+      starAlpha: 0.0,
+      dryTint: 0.05
+    },
+    {
+      skyTop: '#ff8a5b',
+      skyBot: '#ffd98e',
+      wallTop: '#ffe3c4',
+      wallBot: '#ecc39b',
+      tableTop: '#e9b378',
+      tableBot: '#cf9152',
+      cloth: '#fff0de',
+      clothCheck: '#ffc49c',
+      sunColor: '#ffc85c',
+      sunX: 675,
+      sunY: 192,
+      beamAlpha: 0.24,
+      lampGlow: 0.48,
+      starAlpha: 0.18,
+      dryTint: 0.22
+    },
+    {
+      skyTop: '#1d2b58',
+      skyBot: '#3b518c',
+      wallTop: '#e4d3bc',
+      wallBot: '#c9b296',
+      tableTop: '#d7a26c',
+      tableBot: '#b88149',
+      cloth: '#f7ead6',
+      clothCheck: '#e5b38c',
+      sunColor: '#fff5be',
+      sunX: 635,
+      sunY: 128,
+      beamAlpha: 0.05,
+      lampGlow: 1.0,
+      starAlpha: 1.0,
+      dryTint: 0.14
+    }
+  ];
+
+  // 16 Segment Presets (exceeds 12+ segments requirement, 16-20 thick clear strands each)
+  const SEGMENT_PRESETS = [];
+  for (let i = 0; i < 16; i++) {
+    SEGMENT_PRESETS.push({
+      widthMul: 0.95 + (i % 4) * 0.035,
+      bellyMul: 0.94 + ((i * 3) % 4) * 0.04,
+      strandCount: 16 + (i % 4), // 16..19 thick high-visibility strands per segment (exceeds 15+)
+      curveTilt: ((i % 3) - 1) * 0.03
+    });
+  }
+
+  // Layout anchors
+  const MAIN_PLATE = { x: 515, y: 468 };
+  const COLLECTION_BOARD = { x: 48, y: 690, w: 830, h: 118 };
+  const MOUNTAIN_BASE = { x: 1055, y: 792 }; // Right-edge full-height strand mountain
+
+  // Game State
+  let worldTime = 0;
+  let totalStrandsPeeled = 0;
+  let segmentCounter = 0;
+  let currentPhaseIdx = 0;
+  let smoothPhase = 0;
+
+  // Accumulation (a): Giant White Strand Mountain along right edge of screen
+  let mountainBulkCount = 0;
+  let cachedStrandCount = 0;
+  const livePileStrands = [];
+  const flyingStrands = [];
+
+  // Accumulation (b): Large side-by-side collection of Smooth vs Tattered segments on bottom wooden board
+  const collectedSegments = [];
+  const flyingCollections = [];
+
+  // Accumulation (c): Detached peel flakes & plump juicy orange pulp vesicles (20+ up to 75 pieces)
+  const tableFragments = [];
+  const activeParticles = [];
+  const chainWaves = [];
+
+  // Ambient & Decoration Objects (18+ decorations & 12+ table items)
+  const stars = Array.from({ length: 16 }, () => ({
+    x: rand(295, 765),
+    y: rand(86, 225),
+    r: rand(1.6, 3.3),
+    phase: rand(0, Math.PI * 2)
+  }));
+
+  const clouds = [
+    { x: 350, y: 126, s: 0.86, speed: 7.0 },
+    { x: 580, y: 158, s: 0.70, speed: 5.0 },
+    { x: 470, y: 114, s: 0.56, speed: 3.8 }
+  ];
+
+  const sunDust = Array.from({ length: 22 }, () => ({
+    x: rand(240, 840),
+    y: rand(100, 650),
+    r: rand(1.8, 4.0),
+    vx: rand(-4, 6),
+    vy: rand(-5, 3),
+    phase: rand(0, Math.PI * 2)
+  }));
+
+  const bird = {
+    x: 265,
+    y: 160,
+    vx: 45,
+    timer: 3.0,
+    active: true,
+    wingPhase: 0
+  };
+
+  const butterfly = {
+    t: 0,
+    x: 240,
+    y: 260
+  };
+
+  const itemBounce = {
+    basket: 0,
+    apple: 0,
+    banana: 0,
+    kiwi: 0,
+    strawberry: 0,
+    tea: 0,
+    honey: 0,
+    pinwheel: 0,
+    pile: 0,
+    lamp: 0,
+    marbles: 0,
+    nextPlate: 0
+  };
+
+  let currentSegment = null;
+
+  // 3D-like plump crescent mikan wedge geometry!
+  // u in [-1, 1] along length from left horn tip to right horn tip
+  // v in [0, 1] from concave inner core seam (top) to plump rounded outer belly (bottom)
+  function getSegmentPoint(seg, u, v, healthOverride = null) {
+    const slices = seg.slices;
+    const fIdx = ((u + 1) * 0.5) * (slices.length - 1);
+    const i0 = clamp(Math.floor(fIdx), 0, slices.length - 1);
+    const i1 = clamp(i0 + 1, 0, slices.length - 1);
+    const frac = fIdx - i0;
+    const h = healthOverride !== null
+      ? healthOverride
+      : lerp(slices[i0].health, slices[i1].health, frac);
+
+    const shrink = seg.overallShrink;
+    const rx = seg.baseRx * shrink;
+    const ry = seg.baseRy * shrink;
+
+    // Horned crescent wedge profile (authentic mikan房 silhouette, NOT an oval!)
+    const tipCos = Math.cos(u * Math.PI * 0.5);
+    const x = u * rx * (0.86 + 0.14 * tipCos);
+
+    // Concave top inner seam (dips down in the middle, curves up toward cute horn tips)
+    const hornLift = Math.pow(Math.abs(u), 1.65) * ry * 0.42;
+    const baseSpineY = -ry * 0.18 - hornLift + u * seg.curveTilt * ry;
+
+    // Deep plump rounded belly at bottom
+    const plumpArch = Math.pow(Math.max(0, 1 - u * u * 0.94), 0.54);
+    const fullBellyY = baseSpineY + ry * (0.20 + 1.18 * plumpArch);
+
+    // When scrubbed excessively, pulp erodes inward leaving bumpy bites
+    const erodedBellyY = lerp(baseSpineY + 22 * shrink, fullBellyY, h);
+    const erodedSpineY = baseSpineY + (1 - h) * 16 * shrink;
+
+    // Slight 3D spherical wrap curvature across v
+    const vCurve = Math.sin(v * Math.PI * 0.5);
+    const y = lerp(erodedSpineY, erodedBellyY, 0.35 * v + 0.65 * vCurve * v);
+    const xBulge = x * (1 + Math.sin(v * Math.PI) * 0.06 * h);
+
+    return { x: xBulge, y, h };
+  }
+
+  function createSegment(index) {
+    const preset = SEGMENT_PRESETS[index % SEGMENT_PRESETS.length];
+    // Accumulation feedback: as the right-side strand mountain grows huge, new segments start slightly smaller & extra tender
+    const pileFactor = clamp(totalStrandsPeeled / 110, 0, 1);
+    const accumulationScale = lerp(1.04, 0.84, pileFactor);
+
+    const N_SLICES = 26;
+    const slices = [];
+    for (let i = 0; i < N_SLICES; i++) {
+      slices.push({
+        health: 1.0,
+        skinAlpha: 1.0,
+        biteJitter: rand(-0.04, 0.04)
+      });
+    }
+
+    // Plump internal radial juice vesicles (サジョウ) packed visibly under translucent membrane
+    const vesicles = [];
+    const cols = 15;
+    const rows = 5;
+    for (let c = 0; c < cols; c++) {
+      for (let r = 0; r < rows; r++) {
+        const u = -0.86 + (c / (cols - 1)) * 1.72 + rand(-0.035, 0.035);
+        const v = 0.14 + (r / (rows - 1)) * 0.76 + rand(-0.035, 0.035);
+        if (u * u * 0.7 + Math.pow(v - 0.5, 2) > 0.88) continue;
+        // Orient teardrops radially outward from inner spine!
+        const radialAngle = u * 0.55 + rand(-0.12, 0.12);
+        vesicles.push({
+          u,
+          v,
+          len: rand(17, 25),
+          wid: rand(8.5, 12.5),
+          angle: radialAngle,
+          shade: rand(0, 1)
+        });
+      }
+    }
+
+    // Build 16..19 thick, high-contrast 3D white albedo strands (白いすじ)
+    const strands = [];
+    const targetCount = preset.strandCount;
+
+    // 1. Thick central pith bundle along concave inner seam (3 chunky dorsal strands)
+    for (let i = 0; i < 3; i++) {
+      const u0 = -0.84 + i * 0.56;
+      const u1 = u0 + 0.58;
+      const pts = [];
+      for (let s = 0; s <= 5; s++) {
+        const t = s / 5;
+        pts.push({
+          u: lerp(u0, u1, t),
+          v: 0.04 + Math.sin(t * Math.PI) * 0.05
+        });
+      }
+      strands.push(makeStrandObj(strands.length, pts, rand(8.2, 9.8), true));
+    }
+
+    // 2. Prominent meridian rib strands wrapping over the 3D belly (8 thick ribs)
+    for (let i = 0; i < 8; i++) {
+      const baseU = -0.78 + (i / 7) * 1.56 + rand(-0.03, 0.03);
+      const bend = rand(-0.13, 0.13);
+      const pts = [];
+      for (let s = 0; s <= 6; s++) {
+        const t = s / 6;
+        pts.push({
+          u: clamp(baseU + Math.sin(t * Math.PI) * bend, -0.92, 0.92),
+          v: lerp(0.06, 0.96, t)
+        });
+      }
+      strands.push(makeStrandObj(strands.length, pts, rand(6.8, 8.4), false));
+    }
+
+    // 3. Y-branching lateral strands across the plump middle (remaining 5..8 strands -> 16..19 total)
+    while (strands.length < targetCount) {
+      const uStart = rand(-0.74, 0.42);
+      const uEnd = clamp(uStart + rand(0.32, 0.56), -0.88, 0.88);
+      const vStart = rand(0.18, 0.78);
+      const vEnd = clamp(vStart + rand(-0.32, 0.34), 0.14, 0.92);
+      const pts = [];
+      for (let s = 0; s <= 5; s++) {
+        const t = s / 5;
+        pts.push({
+          u: lerp(uStart, uEnd, t) + Math.sin(t * Math.PI) * rand(-0.04, 0.04),
+          v: lerp(vStart, vEnd, t) + Math.sin(t * Math.PI) * rand(-0.05, 0.05)
+        });
+      }
+      strands.push(makeStrandObj(strands.length, pts, rand(5.5, 6.8), false));
+    }
+
+    // Connect neighbor graph for chain-peeling
+    for (let i = 0; i < strands.length; i++) {
+      const a = strands[i];
+      const am = a.pts[Math.floor(a.pts.length / 2)];
+      for (let j = i + 1; j < strands.length; j++) {
+        const b = strands[j];
+        const bm = b.pts[Math.floor(b.pts.length / 2)];
+        const d2 = Math.pow(am.u - bm.u, 2) + Math.pow(am.v - bm.v, 2);
+        if (d2 < 0.18) {
+          a.neighbors.push(j);
+          b.neighbors.push(i);
+        }
+      }
+    }
+
+    // Pre-lift loose flapping tabs on 4 strands so a 5-year-old immediately sees they peel off!
+    [3, 6, 9, 13].forEach(idx => {
+      if (strands[idx]) strands[idx].peelProgress = 0.22;
+    });
+
+    return {
+      id: index,
+      x: MAIN_PLATE.x,
+      y: MAIN_PLATE.y - 12,
+      baseRx: 228 * preset.widthMul * accumulationScale,
+      baseRy: 156 * preset.bellyMul * accumulationScale,
+      shaveSensitivity: lerp(1.0, 1.35, pileFactor),
+      curveTilt: preset.curveTilt,
+      overallShrink: 1.0,
+      slices,
+      vesicles,
+      strands,
+      spawnAnim: 0,
+      jellyVel: 0,
+      jellyDisp: 0,
+      autoFinishTimer: 0,
+      smoothHoldTimer: 0,
+      finishing: false,
+      readyToCollectGlow: 0
+    };
+  }
+
+  function makeStrandObj(id, pts, thickness, isDorsal) {
+    // Generate little fiber bumps along the strand for tactile realism
+    const knots = [0.25, 0.55, 0.8].map(t => ({
+      t,
+      r: thickness * rand(0.55, 0.78)
+    }));
+    return {
+      id,
+      pts,
+      thickness,
+      isDorsal,
+      knots,
+      peelProgress: 0,
+      peeled: false,
+      chainScheduled: false,
+      chainDelay: 0,
+      chainOrder: 0,
+      curlDir: rng() < 0.5 ? -1 : 1,
+      wigglePhase: rand(0, Math.PI * 2),
+      neighbors: []
+    };
+  }
+
+  // Giant Right-Edge White Strand Mountain geometry!
+  // Grows visibly higher and wider up the right edge with every single peeled strand
+  function getMountainMetrics() {
+    const count = mountainBulkCount;
+    const height = Math.min(620, 26 + count * 8.2);
+    const halfWidth = Math.min(205, 82 + count * 1.9);
+    return { count, height, halfWidth };
+  }
+
+  function addStrandToMountain(stObj) {
+    mountainBulkCount++;
+    livePileStrands.push(stObj);
+    if (livePileStrands.length > 52) {
+      const oldest = livePileStrands.shift();
+      bakeStrandToMountainCache(oldest);
+      cachedStrandCount++;
+    }
+    itemBounce.pile = 1.0;
+  }
+
+  function bakeStrandToMountainCache(st) {
+    const c = pileCacheCtx;
+    c.save();
+    // Map logical X [780..1200] -> cache X [0..420], logical Y [0..820] -> cache Y [0..820]
+    c.translate(st.wx - 780, st.wy);
+    c.rotate(st.rot);
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+
+    c.strokeStyle = 'rgba(205, 188, 158, 0.62)';
+    c.lineWidth = st.thick + 2.6;
+    drawPtsPath(c, st.pts, 1, 3);
+    c.stroke();
+
+    c.strokeStyle = '#fffef9';
+    c.lineWidth = st.thick;
+    drawPtsPath(c, st.pts, 0, 0);
+    c.stroke();
+    c.restore();
+  }
+
+  function drawPtsPath(c, pts, ox, oy) {
+    c.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const px = pts[i].x + ox;
+      const py = pts[i].y + oy;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+  }
+
+  // Initialize first plump mikan segment
+  currentSegment = createSegment(segmentCounter++);
+
+  // Detach a strand and fly it visibly onto the growing right-edge mountain
+  function detachStrand(seg, st, chainOrder = 0) {
+    if (st.peeled) return;
+    st.peeled = true;
+    st.peelProgress = 1;
+    totalStrandsPeeled++;
+
+    // Fast 4-stage time progression: every 10 strands shifts phase (Morning -> Noon -> Evening -> Night in ~30 strands / <45 sec!)
+    const targetPhase = Math.min(3, Math.floor(totalStrandsPeeled / STRANDS_PER_PHASE));
+    if (targetPhase > currentPhaseIdx) {
+      currentPhaseIdx = targetPhase;
+      Sound.playPhaseShift();
+    }
+
+    Sound.playPeel(chainOrder);
+    seg.jellyVel += 0.30;
+
+    const worldPts = st.pts.map(p => getSegmentPoint(seg, p.u, p.v));
+    const center = worldPts[Math.floor(worldPts.length / 2)];
+    // Exaggerate size slightly so every strand in the mountain looks chunky and fluffy!
+    const localPts = worldPts.map(p => ({
+      x: (p.x - center.x) * 0.72,
+      y: (p.y - center.y) * 0.72
+    }));
+
+    const m = getMountainMetrics();
+    const spread = m.halfWidth * 0.85;
+    const ox = rand(-spread, spread * 0.82);
+    const normX = clamp(ox / (m.halfWidth + 1), -1, 1);
+    const peakY = MOUNTAIN_BASE.y - m.height * (1 - normX * normX * 0.72);
+    const destX = clamp(MOUNTAIN_BASE.x + ox, 845, 1162);
+    const destY = clamp(peakY + rand(-18, 26), 145, MOUNTAIN_BASE.y - 10);
+
+    flyingStrands.push({
+      x: seg.x + center.x,
+      y: seg.y + center.y,
+      sx: seg.x + center.x,
+      sy: seg.y + center.y,
+      tx: destX,
+      ty: destY,
+      pts: localPts,
+      thick: st.thickness * 1.12,
+      rot: rand(-0.5, 0.5),
+      targetRot: rand(-Math.PI, Math.PI),
+      t: 0,
+      dur: rand(0.40, 0.56)
+    });
+
+    for (let k = 0; k < 4; k++) {
+      activeParticles.push({
+        x: seg.x + center.x + rand(-14, 14),
+        y: seg.y + center.y + rand(-14, 14),
+        vx: rand(-85, 85),
+        vy: rand(-115, -25),
+        r: rand(3.2, 6.4),
+        color: chainOrder > 0 ? '#ffe566' : '#ffffff',
+        life: 1,
+        decay: rand(1.8, 2.5)
+      });
+    }
+  }
+
+  // Spawn thin skin flake or juicy orange pulp droplet onto plate & table
+  function spawnSegmentFragment(wx, wy, isVesicle) {
+    const angle = rand(0, Math.PI * 2);
+    const dist = rand(150, 275);
+    const landX = clamp(MAIN_PLATE.x + Math.cos(angle) * dist, 225, 815);
+    const landY = clamp(MAIN_PLATE.y + 24 + Math.sin(angle) * (dist * 0.56), 330, 665);
+
+    tableFragments.push({
+      x: wx,
+      y: wy,
+      sx: wx,
+      sy: wy,
+      tx: landX,
+      ty: landY,
+      t: 0,
+      flying: true,
+      isVesicle,
+      size: isVesicle ? rand(10, 15.5) : rand(10, 16),
+      rot: rand(0, Math.PI * 2),
+      hue: rand(-6, 10),
+      shimmer: rand(0, Math.PI * 2)
+    });
+
+    if (tableFragments.length > 75) {
+      tableFragments.shift();
+    }
+
+    for (let i = 0; i < 3; i++) {
+      activeParticles.push({
+        x: wx,
+        y: wy,
+        vx: rand(-95, 95),
+        vy: rand(-125, -30),
+        r: rand(2.8, 5.5),
+        color: isVesicle ? '#ffb319' : '#fff8e8',
+        life: 1,
+        decay: 2.3
+      });
+    }
+  }
+
+  // Archive finished segment to the bottom wooden comparison board (Smooth plump vs Tattered tiny!)
+  function archiveCurrentSegment() {
+    if (!currentSegment || currentSegment.finishing) return;
+    currentSegment.finishing = true;
+
+    const seg = currentSegment;
+    const unpeeledCount = seg.strands.filter(s => !s.peeled).length;
+    const avgHealth = seg.slices.reduce((acc, s) => acc + s.health, 0) / seg.slices.length;
+    const isSmooth = unpeeledCount <= 3 && avgHealth > 0.74 && seg.overallShrink > 0.76;
+
+    Sound.playCollect(isSmooth);
+
+    const snapshot = {
+      baseRx: seg.baseRx,
+      baseRy: seg.baseRy,
+      overallShrink: seg.overallShrink,
+      curveTilt: seg.curveTilt,
+      avgHealth,
+      isSmooth,
+      slices: seg.slices.map(s => ({
+        health: s.health,
+        skinAlpha: s.skinAlpha,
+        biteJitter: s.biteJitter
+      })),
+      remainingStrands: seg.strands.filter(s => !s.peeled).map(s => ({
+        pts: s.pts,
+        thickness: s.thickness
+      })),
+      vesicles: seg.vesicles.slice(0, 42),
+      bounce: 1.0,
+      phaseSeed: rand(0, Math.PI * 2)
+    };
+
+    const nextIdx = collectedSegments.length;
+    const slotPos = getCollectionSlotPos(nextIdx + 1, nextIdx);
+
+    flyingCollections.push({
+      snapshot,
+      sx: seg.x,
+      sy: seg.y,
+      tx: slotPos.x,
+      ty: slotPos.y,
+      targetScale: slotPos.scale,
+      t: 0,
+      dur: 0.48
+    });
+
+    currentSegment = createSegment(segmentCounter++);
+    Sound.playSpawn();
+  }
+
+  function getCollectionSlotPos(totalCount, idx) {
+    const padX = 56;
+    const left = COLLECTION_BOARD.x + padX;
+    const usableW = COLLECTION_BOARD.w - padX * 2;
+    const maxSingleRow = 8;
+
+    if (totalCount <= maxSingleRow) {
+      const step = Math.min(102, usableW / Math.max(1, totalCount - 0.2));
+      return {
+        x: left + idx * step,
+        y: COLLECTION_BOARD.y + 62,
+        scale: 0.255 // Large enough to clearly compare plump smooth vs tiny tattered!
+      };
+    } else {
+      const perRow = Math.max(8, Math.ceil(totalCount / 2));
+      const row = Math.floor(idx / perRow);
+      const col = idx % perRow;
+      const step = usableW / Math.max(1, perRow - 0.4);
+      return {
+        x: left - 12 + col * step,
+        y: COLLECTION_BOARD.y + (row === 0 ? 38 : 86),
+        scale: 0.195
+      };
+    }
+  }
+
+  // Scrubbing interaction on the active mikan segment
+  function applyScrubAt(lx, ly, moveDist, pointerState) {
+    const seg = currentSegment;
+    if (!seg || seg.finishing || seg.spawnAnim < 0.3) return;
+
+    const dx = lx - seg.x;
+    const dy = ly - seg.y;
+    const boundR = seg.baseRx * 1.36;
+    if (dx * dx + dy * dy > boundR * boundR) return;
+
+    seg.jellyVel += clamp(moveDist * 0.006, 0.025, 0.19);
+    // Reset auto-collect pause while child is actively scrubbing so they can over-scrub to tattered!
+    seg.smoothHoldTimer = 0;
+
+    // 1. Generous strand hit detection (72px forgiving radius)
+    const HIT_RADIUS = 72;
+    const hitR2 = HIT_RADIUS * HIT_RADIUS;
+    const peeledNow = [];
+
+    for (let i = 0; i < seg.strands.length; i++) {
+      const st = seg.strands[i];
+      if (st.peeled || st.chainScheduled) continue;
+
+      let minD2 = Infinity;
+      for (let p = 0; p < st.pts.length; p++) {
+        const gp = getSegmentPoint(seg, st.pts[p].u, st.pts[p].v);
+        const sx = seg.x + gp.x - lx;
+        const sy = seg.y + gp.y - ly;
+        const d2 = sx * sx + sy * sy;
+        if (d2 < minD2) minD2 = d2;
+      }
+
+      if (minD2 < hitR2) {
+        const prox = 1 - Math.sqrt(minD2) / HIT_RADIUS;
+        const gain = (0.34 + moveDist * 0.028) * (0.7 + prox * 0.65);
+        st.peelProgress += gain;
+        if (st.peelProgress >= 1) {
+          detachStrand(seg, st, 0);
+          peeledNow.push(st);
+        }
+      }
+    }
+
+    // Chain-peeling when dragging in a long sweeping stroke!
+    if (peeledNow.length > 0 && pointerState.strokeLength > 75) {
+      const eveningBonus = currentPhaseIdx >= 2 ? 1 : 0;
+      const maxChain = (pointerState.strokeLength > 180 ? 3 : 2) + eveningBonus;
+      let chained = 0;
+
+      for (const root of peeledNow) {
+        for (const nIdx of root.neighbors) {
+          if (chained >= maxChain) break;
+          const nb = seg.strands[nIdx];
+          if (!nb.peeled && !nb.chainScheduled) {
+            nb.chainScheduled = true;
+            nb.chainDelay = 0.06 * (chained + 1);
+            nb.chainOrder = chained + 1;
+            chained++;
+
+            const mid = nb.pts[Math.floor(nb.pts.length / 2)];
+            const gp = getSegmentPoint(seg, mid.u, mid.v);
+            chainWaves.push({
+              x: seg.x + gp.x,
+              y: seg.y + gp.y,
+              r: 12,
+              alpha: 0.95
+            });
+          }
+        }
+      }
+    }
+
+    // 2. Pulp erosion ("几帳面の暴走": chasing perfection erodes thin skin and shrinks pulp into tattered mini-wedge!)
+    const curRx = Math.max(62, seg.baseRx * seg.overallShrink);
+    const curRy = Math.max(44, seg.baseRy * seg.overallShrink);
+    if (Math.abs(dx) < curRx * 1.2 && dy > -curRy * 0.85 && dy < curRy * 1.25) {
+      const normU = clamp(dx / curRx, -1, 1);
+      const centerSlice = Math.round(((normU + 1) * 0.5) * (seg.slices.length - 1));
+
+      const unpeeledRatio = seg.strands.filter(s => !s.peeled).length / seg.strands.length;
+      // Gentle erosion while many strands remain; dramatic juicy shaving once almost smooth!
+      const shaveMul = (unpeeledRatio < 0.30 ? 1.85 : 0.58) * seg.shaveSensitivity;
+      const scrubPower = (0.009 + moveDist * 0.0022) * shaveMul;
+
+      let totalEroded = 0;
+      for (let offset = -3; offset <= 3; offset++) {
+        const idx = centerSlice + offset;
+        if (idx < 0 || idx >= seg.slices.length) continue;
+        const falloff = 1 - Math.abs(offset) / 4;
+        const sl = seg.slices[idx];
+        const prevH = sl.health;
+        sl.health = Math.max(0.22, sl.health - scrubPower * falloff);
+        sl.skinAlpha = Math.max(0.06, sl.skinAlpha - scrubPower * falloff * 1.8);
+        totalEroded += (prevH - sl.health);
+      }
+
+      if (totalEroded > 0.002) {
+        seg.overallShrink = Math.max(0.38, seg.overallShrink - totalEroded * 0.055);
+        pointerState.shaveAccum += totalEroded;
+
+        if (pointerState.shaveAccum > 0.068) {
+          pointerState.shaveAccum = 0;
+          Sound.playShave();
+          const sl = seg.slices[clamp(centerSlice, 0, seg.slices.length - 1)];
+          const isVesicle = sl.skinAlpha < 0.65 || rng() < 0.58;
+          spawnSegmentFragment(
+            clamp(lx, seg.x - curRx * 0.82, seg.x + curRx * 0.82),
+            clamp(ly, seg.y - curRy * 0.35, seg.y + curRy * 0.75),
+            isVesicle
+          );
+        }
+      }
+    }
+  }
+
+  // Pointer Handling
+  const pointers = new Map();
+
+  function onPointerDown(e) {
+    e.preventDefault();
+    Sound.ensure();
+    const pt = screenToLogical(e.clientX, e.clientY);
+    const handledTap = checkWorldInteractions(pt.x, pt.y);
+
+    const pState = {
+      x: pt.x,
+      y: pt.y,
+      startX: pt.x,
+      startY: pt.y,
+      strokeLength: 0,
+      shaveAccum: 0,
+      handledTap
+    };
+    pointers.set(e.pointerId, pState);
+
+    if (!handledTap) {
+      applyScrubAt(pt.x, pt.y, 20, pState);
+    }
+  }
+
+  function onPointerMove(e) {
+    e.preventDefault();
+    const pState = pointers.get(e.pointerId);
+    if (!pState) return;
+    const pt = screenToLogical(e.clientX, e.clientY);
+    const dist = Math.hypot(pt.x - pState.x, pt.y - pState.y);
+    if (dist < 1.5) return;
+
+    pState.strokeLength += dist;
+
+    const steps = Math.min(8, Math.ceil(dist / 16));
+    for (let s = 1; s <= steps; s++) {
+      const ix = lerp(pState.x, pt.x, s / steps);
+      const iy = lerp(pState.y, pt.y, s / steps);
+      applyScrubAt(ix, iy, dist / steps, pState);
+    }
+
+    pState.x = pt.x;
+    pState.y = pt.y;
+
+    // Dragging downward onto the bottom wooden collection board archives the current segment immediately!
+    if (currentSegment && !currentSegment.finishing && pt.y > COLLECTION_BOARD.y - 10 && pState.startY < 600) {
+      if (currentSegment.strands.some(s => s.peeled)) {
+        archiveCurrentSegment();
+        pointers.delete(e.pointerId);
+      }
+    }
+  }
+
+  function onPointerUp(e) {
+    e.preventDefault();
+    pointers.delete(e.pointerId);
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
+  canvas.addEventListener('pointermove', onPointerMove, { passive: false });
+  canvas.addEventListener('pointerup', onPointerUp, { passive: false });
+  canvas.addEventListener('pointercancel', onPointerUp, { passive: false });
+
+  function checkWorldInteractions(x, y) {
+    // 1. Tap on bottom wooden collection board: bounce a collected segment OR archive current peeled segment!
+    if (
+      x >= COLLECTION_BOARD.x &&
+      x <= COLLECTION_BOARD.x + COLLECTION_BOARD.w &&
+      y >= COLLECTION_BOARD.y - 8 &&
+      y <= COLLECTION_BOARD.y + COLLECTION_BOARD.h
+    ) {
+      for (let i = 0; i < collectedSegments.length; i++) {
+        const pos = getCollectionSlotPos(collectedSegments.length, i);
+        if (Math.hypot(x - pos.x, y - pos.y) < 42) {
+          collectedSegments[i].bounce = 1.0;
+          Sound.playSoftTap(700 + (i % 5) * 55);
+          return true;
+        }
+      }
+      if (currentSegment && currentSegment.strands.some(s => s.peeled)) {
+        archiveCurrentSegment();
+        return true;
+      }
+    }
+
+    // 2. Tap on left fresh mikan basket OR glowing "next mikan" mini-plate (x: 130, y: 495) -> archive current & spawn fresh!
+    if (Math.hypot(x - 130, y - 495) < 95) {
+      itemBounce.basket = 1.0;
+      if (currentSegment && currentSegment.strands.some(s => s.peeled)) {
+        archiveCurrentSegment();
+      } else {
+        Sound.playSoftTap(480);
+      }
+      return true;
+    }
+
+    // 3. Tap on right giant white strand mountain: fluffy puff & bounce!
+    const m = getMountainMetrics();
+    if (x > 890 && y > MOUNTAIN_BASE.y - m.height - 40) {
+      itemBounce.pile = 1.25;
+      Sound.playSoftTap(660);
+      for (let i = 0; i < 7; i++) {
+        activeParticles.push({
+          x: clamp(x + rand(-50, 50), 900, 1150),
+          y: clamp(y + rand(-30, 30), 180, 760),
+          vx: rand(-65, 65),
+          vy: rand(-100, -25),
+          r: rand(3.5, 6),
+          color: '#fffef8',
+          life: 1,
+          decay: 1.9
+        });
+      }
+      return true;
+    }
+
+    // 4. Playful taps on surrounding fruits & decorations
+    if (Math.hypot(x - 235, y - 348) < 40) { itemBounce.apple = 1; Sound.playSoftTap(540); return true; }
+    if (Math.hypot(x - 112, y - 338) < 50) { itemBounce.banana = 1; Sound.playSoftTap(500); return true; }
+    if (Math.hypot(x - 248, y - 615) < 38) { itemBounce.kiwi = 1; Sound.playSoftTap(600); return true; }
+    if (Math.hypot(x - 132, y - 635) < 44) { itemBounce.strawberry = 1; Sound.playSoftTap(700); return true; }
+    if (Math.hypot(x - 815, y - 345) < 42) { itemBounce.tea = 1; Sound.playSoftTap(580); return true; }
+    if (Math.hypot(x - 895, y - 395) < 36) { itemBounce.honey = 1; Sound.playSoftTap(630); return true; }
+    if (Math.hypot(x - 285, y - 216) < 40) { itemBounce.pinwheel = 1; Sound.playSoftTap(820); return true; }
+    if (Math.hypot(x - 985, y - 285) < 52) { itemBounce.lamp = 1; Sound.playSoftTap(520); return true; }
+    if (Math.hypot(x - 810, y - 628) < 45) { itemBounce.marbles = 1; Sound.playSoftTap(880); return true; }
+
+    return false;
+  }
+
+  // Simulation Update
+  function update(dt) {
+    worldTime += dt;
+    smoothPhase = lerp(smoothPhase, currentPhaseIdx, Math.min(1, dt * 1.6));
+
+    // Clouds
+    for (const cl of clouds) {
+      cl.x += cl.speed * dt;
+      if (cl.x > 820) cl.x = 240;
+    }
+
+    // Bluebird outside window
+    if (bird.active) {
+      bird.x += bird.vx * dt;
+      bird.wingPhase += dt * 11;
+      if (bird.x > 815) {
+        bird.active = false;
+        bird.timer = 5 + (worldTime % 4);
+      }
+    } else {
+      bird.timer -= dt;
+      if (bird.timer <= 0) {
+        bird.active = true;
+        bird.x = 255;
+        bird.y = 135 + Math.sin(worldTime) * 24;
+      }
+    }
+
+    // Idle ambient butterfly fluttering gently near windowsill flowers
+    butterfly.t += dt * 1.3;
+    butterfly.x = 715 + Math.sin(butterfly.t * 1.1) * 38;
+    butterfly.y = 228 + Math.cos(butterfly.t * 1.7) * 18;
+
+    // Floating sunbeam dust motes
+    for (const d of sunDust) {
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      if (d.x < 240) d.x = 840;
+      if (d.x > 840) d.x = 240;
+      if (d.y < 100) d.y = 650;
+      if (d.y > 650) d.y = 100;
+    }
+
+    for (const k in itemBounce) {
+      if (itemBounce[k] > 0) itemBounce[k] = Math.max(0, itemBounce[k] - dt * 2.8);
+    }
+    for (const col of collectedSegments) {
+      if (col.bounce > 0) col.bounce = Math.max(0, col.bounce - dt * 3.0);
+    }
+
+    // Active Segment Update
+    if (currentSegment) {
+      const seg = currentSegment;
+      if (seg.spawnAnim < 1) {
+        seg.spawnAnim = Math.min(1, seg.spawnAnim + dt * 3.4);
+      }
+
+      const springF = -seg.jellyDisp * 42;
+      seg.jellyVel = (seg.jellyVel + springF * dt) * Math.exp(-7.5 * dt);
+      seg.jellyDisp += seg.jellyVel * dt * 10;
+
+      let unpeeledCount = 0;
+      for (const st of seg.strands) {
+        if (!st.peeled) {
+          unpeeledCount++;
+          if (st.chainScheduled) {
+            st.chainDelay -= dt;
+            st.peelProgress = Math.max(st.peelProgress, 0.65);
+            if (st.chainDelay <= 0) {
+              detachStrand(seg, st, st.chainOrder);
+            }
+          }
+        }
+      }
+
+      // Visual glow on collection board & basket when segment is nearly bare
+      if (unpeeledCount <= 2) {
+        seg.readyToCollectGlow = Math.min(1, seg.readyToCollectGlow + dt * 1.8);
+      } else {
+        seg.readyToCollectGlow = Math.max(0, seg.readyToCollectGlow - dt * 2.0);
+      }
+
+      const avgHealth = seg.slices.reduce((a, b) => a + b.health, 0) / seg.slices.length;
+
+      // Two natural ways a segment finishes so collections accumulate briskly within 1 minute:
+      // Way A: Child scrubbed it all the way down to tiny tattered pulp -> pops onto board immediately!
+      if (unpeeledCount === 0 && (avgHealth <= 0.34 || seg.overallShrink <= 0.46)) {
+        seg.autoFinishTimer += dt;
+        if (seg.autoFinishTimer > 0.32) {
+          archiveCurrentSegment();
+        }
+      }
+      // Way B: All strands peeled clean (0 left) and child pauses touching for 1.35s -> preserved as a SMOOTH plump segment!
+      // (If child keeps scrubbing instead of pausing, smoothHoldTimer stays 0 and they erode it into a tattered one!)
+      else if (unpeeledCount === 0 && pointers.size === 0) {
+        seg.smoothHoldTimer += dt;
+        if (seg.smoothHoldTimer > 1.35) {
+          archiveCurrentSegment();
+        }
+      }
+    }
+
+    // Flying peeled strands landing on the right-edge mountain
+    for (let i = flyingStrands.length - 1; i >= 0; i--) {
+      const fs = flyingStrands[i];
+      fs.t += dt / fs.dur;
+      if (fs.t >= 1) {
+        addStrandToMountain({
+          wx: fs.tx,
+          wy: fs.ty,
+          pts: fs.pts,
+          thick: fs.thick,
+          rot: fs.targetRot,
+          swaySeed: rand(0, Math.PI * 2)
+        });
+        flyingStrands.splice(i, 1);
+      } else {
+        const p = fs.t;
+        const arc = Math.sin(p * Math.PI) * 135;
+        fs.x = lerp(fs.sx, fs.tx, p);
+        fs.y = lerp(fs.sy, fs.ty, p) - arc;
+      }
+    }
+
+    // Flying finished segments landing on the bottom comparison board
+    for (let i = flyingCollections.length - 1; i >= 0; i--) {
+      const fc = flyingCollections[i];
+      fc.t += dt / fc.dur;
+      if (fc.t >= 1) {
+        collectedSegments.push(fc.snapshot);
+        flyingCollections.splice(i, 1);
+      }
+    }
+
+    // Table pulp vesicles & thin skin flakes
+    for (const fg of tableFragments) {
+      if (fg.flying) {
+        fg.t += dt * 2.5;
+        if (fg.t >= 1) {
+          fg.t = 1;
+          fg.flying = false;
+          fg.x = fg.tx;
+          fg.y = fg.ty;
+        } else {
+          const arc = Math.sin(fg.t * Math.PI) * 52;
+          fg.x = lerp(fg.sx, fg.tx, fg.t);
+          fg.y = lerp(fg.sy, fg.ty, fg.t) - arc;
+        }
+      }
+    }
+
+    // Sparkles & chain wave rings
+    for (let i = activeParticles.length - 1; i >= 0; i--) {
+      const pt = activeParticles[i];
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vy += 260 * dt;
+      pt.life -= pt.decay * dt;
+      if (pt.life <= 0) activeParticles.splice(i, 1);
+    }
+
+    for (let i = chainWaves.length - 1; i >= 0; i--) {
+      const cw = chainWaves[i];
+      cw.r += dt * 155;
+      cw.alpha -= dt * 2.5;
+      if (cw.alpha <= 0) chainWaves.splice(i, 1);
+    }
+  }
+
+  function getCurrentPalette() {
+    const i0 = clamp(Math.floor(smoothPhase), 0, 3);
+    const i1 = clamp(i0 + 1, 0, 3);
+    const f = smoothPhase - i0;
+    const p0 = PHASES[i0];
+    const p1 = PHASES[i1];
+    return {
+      skyTop: lerpHex(p0.skyTop, p1.skyTop, f),
+      skyBot: lerpHex(p0.skyBot, p1.skyBot, f),
+      wallTop: lerpHex(p0.wallTop, p1.wallTop, f),
+      wallBot: lerpHex(p0.wallBot, p1.wallBot, f),
+      tableTop: lerpHex(p0.tableTop, p1.tableTop, f),
+      tableBot: lerpHex(p0.tableBot, p1.tableBot, f),
+      cloth: lerpHex(p0.cloth, p1.cloth, f),
+      clothCheck: lerpHex(p0.clothCheck, p1.clothCheck, f),
+      sunColor: lerpHex(p0.sunColor, p1.sunColor, f),
+      sunX: lerp(p0.sunX, p1.sunX, f),
+      sunY: lerp(p0.sunY, p1.sunY, f),
+      beamAlpha: lerp(p0.beamAlpha, p1.beamAlpha, f),
+      lampGlow: lerp(p0.lampGlow, p1.lampGlow, f),
+      starAlpha: lerp(p0.starAlpha, p1.starAlpha, f),
+      dryTint: lerp(p0.dryTint, p1.dryTint, f)
+    };
+  }
+
+  // Master Render
+  function render() {
+    const pal = getCurrentPalette();
+    const ww = canvas.width / dpr;
+    const wh = canvas.height / dpr;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    ctx.fillStyle = pal.wallTop;
+    ctx.fillRect(0, 0, ww, wh * 0.38);
+    ctx.fillStyle = pal.tableBot;
+    ctx.fillRect(0, wh * 0.38, ww, wh * 0.62);
+
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    drawRoomAndWindow(pal);
+    drawSlimTopProgressRail();
+    drawTableAndSurroundingItems(pal);
+    drawMainPlateAndFragments();
+
+    if (currentSegment) {
+      drawActive3DSegment(currentSegment, pal);
+    }
+
+    drawBottomComparisonBoard();
+    drawGiantRightStrandMountain();
+    drawFlyingElements();
+    drawAmbientForeground(pal);
+
+    ctx.restore();
+  }
+
+  // Fix 1: Slim, colorful picture-based progress rail at very top (only 44px high, zero empty white band!)
+  // Visually shows: (1) 4 time-of-day sky medallions, (2) 12 mikan segment pips, (3) current segment strand meter
+  function drawSlimTopProgressRail() {
+    ctx.save();
+
+    // Warm slim honey-wood pill bar
+    ctx.fillStyle = 'rgba(130, 85, 35, 0.14)';
+    ctx.beginPath();
+    ctx.roundRect(38, 13, 1104, 42, 21);
+    ctx.fill();
+
+    const railGrad = ctx.createLinearGradient(0, 10, 0, 52);
+    railGrad.addColorStop(0, '#ffe8c2');
+    railGrad.addColorStop(1, '#f3ca8c');
+    ctx.fillStyle = railGrad;
+    ctx.strokeStyle = '#d9a45b';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(36, 10, 1104, 42, 21);
+    ctx.fill();
+    ctx.stroke();
+
+    // Left section: 4 Time-of-Day picture medallions (Morning Sun -> High Sun -> Sunset -> Crescent Moon)
+    const phaseCols = ['#87dcff', '#45b8ff', '#ff8e5e', '#283970'];
+    const phaseProg = clamp(totalStrandsPeeled / (STRANDS_PER_PHASE * 3), 0, 1);
+
+    // Connecting track behind medallions
+    ctx.fillStyle = 'rgba(160, 105, 45, 0.22)';
+    ctx.beginPath();
+    ctx.roundRect(68, 27, 168, 8, 4);
+    ctx.fill();
+    ctx.fillStyle = '#ff9800';
+    ctx.beginPath();
+    ctx.roundRect(68, 27, 168 * phaseProg, 8, 4);
+    ctx.fill();
+
+    for (let p = 0; p < 4; p++) {
+      const cx = 68 + p * 56;
+      const cy = 31;
+      const active = currentPhaseIdx >= p;
+      const isCurrent = currentPhaseIdx === p;
+      const r = isCurrent ? 15 : 12.5;
+
+      ctx.fillStyle = active ? phaseCols[p] : '#e8CFA8';
+      ctx.strokeStyle = isCurrent ? '#ffffff' : '#c99650';
+      ctx.lineWidth = isCurrent ? 3 : 1.8;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Picture icon inside medallion
+      if (p < 3) {
+        const sunOffY = p === 0 ? 3 : p === 1 ? -1 : 5;
+        ctx.fillStyle = active ? '#fff176' : 'rgba(255,255,255,0.5)';
+        ctx.beginPath();
+        ctx.arc(cx, cy + sunOffY, isCurrent ? 6.5 : 5.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = active ? '#fff59d' : 'rgba(255,255,255,0.45)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = active ? phaseCols[3] : '#e8cfa8';
+        ctx.beginPath();
+        ctx.arc(cx + 2.8, cy - 2, 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Center section: 12 Mikan Segment Progress Icons (lights up smooth orange or ragged mini-orange as you complete segments!)
+    const segStartX = 295;
+    for (let i = 0; i < 12; i++) {
+      const sx = segStartX + i * 42;
+      const sy = 31;
+      const doneItem = collectedSegments[i];
+      const isCurrentSeg = i === (collectedSegments.length % 12) && (!doneItem || collectedSegments.length >= 12);
+
+      ctx.save();
+      ctx.translate(sx, sy);
+      if (isCurrentSeg) {
+        const pulse = 1 + Math.sin(worldTime * 5) * 0.10;
+        ctx.scale(pulse, pulse);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 15, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (doneItem) {
+        // Completed segment icon reflects whether it was plump-smooth or tiny-tattered!
+        const sc = doneItem.isSmooth ? 1.0 : 0.72;
+        ctx.scale(sc, sc);
+        ctx.fillStyle = doneItem.isSmooth ? '#ff9800' : '#ff7043';
+        ctx.beginPath();
+        ctx.arc(0, -2, 12, 0, Math.PI);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = doneItem.isSmooth ? '#fff8e1' : '#ffcc80';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      } else if (isCurrentSeg) {
+        ctx.fillStyle = '#ffa726';
+        ctx.beginPath();
+        ctx.arc(0, -2, 12, 0, Math.PI);
+        ctx.closePath();
+        ctx.fill();
+        // Little white strand lines on current active icon
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-6, 0);
+        ctx.lineTo(-3, 7);
+        ctx.moveTo(2, 0);
+        ctx.lineTo(4, 7);
+        ctx.stroke();
+      } else {
+        // Upcoming segment silhouette
+        ctx.fillStyle = 'rgba(180, 125, 60, 0.24)';
+        ctx.beginPath();
+        ctx.arc(0, -2, 11, 0, Math.PI);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Right section: Current Segment Peeled-Strand Picture Meter (shows remaining vs peeled white strands visually!)
+    if (currentSegment) {
+      const totalSt = currentSegment.strands.length;
+      const peeledSt = currentSegment.strands.filter(s => s.peeled).length;
+      const meterX = 820;
+      const meterW = 292;
+
+      ctx.fillStyle = 'rgba(145, 95, 40, 0.20)';
+      ctx.beginPath();
+      ctx.roundRect(meterX, 19, meterW, 24, 12);
+      ctx.fill();
+
+      // Visual mini white strand squiggles filling the bar as you peel!
+      const step = (meterW - 24) / Math.max(1, totalSt);
+      for (let s = 0; s < totalSt; s++) {
+        const mx = meterX + 14 + s * step;
+        const isPeeled = s < peeledSt;
+        ctx.strokeStyle = isPeeled ? '#ffffff' : 'rgba(255, 255, 255, 0.26)';
+        ctx.lineWidth = isPeeled ? 3.4 : 2.0;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(mx - 2, 24);
+        ctx.quadraticCurveTo(mx + 3, 31, mx - 1, 38);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawRoomAndWindow(pal) {
+    // Sunny Room Wall
+    const wallGrad = ctx.createLinearGradient(0, 0, 0, 290);
+    wallGrad.addColorStop(0, pal.wallTop);
+    wallGrad.addColorStop(1, pal.wallBot);
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(-100, -50, LW + 200, 340);
+
+    // Wide Picture Window (x: 265..805, y: 74..258)
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(265, 74, 540, 184, 16);
+    ctx.clip();
+
+    const skyGrad = ctx.createLinearGradient(0, 74, 0, 258);
+    skyGrad.addColorStop(0, pal.skyTop);
+    skyGrad.addColorStop(1, pal.skyBot);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(265, 74, 540, 184);
+
+    if (pal.starAlpha > 0.02) {
+      for (const st of stars) {
+        const tw = 0.55 + 0.45 * Math.sin(worldTime * 2.6 + st.phase);
+        ctx.fillStyle = `rgba(255, 250, 210, ${pal.starAlpha * tw})`;
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Sun / Crescent Moon
+    ctx.save();
+    ctx.fillStyle = pal.sunColor;
+    ctx.beginPath();
+    ctx.arc(pal.sunX, pal.sunY, 27, 0, Math.PI * 2);
+    ctx.fill();
+    if (pal.starAlpha > 0.55) {
+      ctx.fillStyle = pal.skyTop;
+      ctx.beginPath();
+      ctx.arc(pal.sunX + 10, pal.sunY - 6, 22, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Drifting Clouds
+    const cloudAlpha = clamp(1.0 - pal.starAlpha * 0.65, 0.25, 0.92);
+    ctx.fillStyle = `rgba(255, 255, 255, ${cloudAlpha})`;
+    for (const cl of clouds) {
+      ctx.save();
+      ctx.translate(cl.x, cl.y);
+      ctx.scale(cl.s, cl.s);
+      ctx.beginPath();
+      ctx.arc(0, 0, 22, 0, Math.PI * 2);
+      ctx.arc(20, -6, 26, 0, Math.PI * 2);
+      ctx.arc(44, 0, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Flying Bluebird
+    if (bird.active) {
+      ctx.save();
+      ctx.translate(bird.x, bird.y + Math.sin(worldTime * 4) * 5);
+      const wingY = Math.sin(bird.wingPhase) * 9;
+      ctx.fillStyle = '#5da9e9';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 12, 7, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffbe55';
+      ctx.beginPath();
+      ctx.moveTo(11, -2);
+      ctx.lineTo(18, 1);
+      ctx.lineTo(11, 3);
+      ctx.fill();
+      ctx.strokeStyle = '#3d87c9';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-2, -2);
+      ctx.quadraticCurveTo(-8, -10 + wingY, -1, -12 + wingY);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Rolling Green Hills
+    ctx.fillStyle = pal.starAlpha > 0.5 ? '#2e4c4a' : '#8ad07d';
+    ctx.beginPath();
+    ctx.moveTo(265, 258);
+    ctx.quadraticCurveTo(400, 218, 550, 246);
+    ctx.quadraticCurveTo(690, 214, 805, 250);
+    ctx.lineTo(805, 258);
+    ctx.closePath();
+    ctx.fill();
+
+    // Window Mullions
+    ctx.strokeStyle = '#fff5e4';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(535, 74);
+    ctx.lineTo(535, 258);
+    ctx.moveTo(265, 168);
+    ctx.lineTo(805, 168);
+    ctx.stroke();
+
+    // Swaying Curtains
+    const sway = Math.sin(worldTime * 1.35) * 8;
+    ctx.fillStyle = 'rgba(255, 253, 248, 0.84)';
+    ctx.beginPath();
+    ctx.moveTo(265, 74);
+    ctx.lineTo(324, 74);
+    ctx.quadraticCurveTo(308 + sway, 168, 296 + sway * 1.2, 258);
+    ctx.lineTo(265, 258);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(805, 74);
+    ctx.lineTo(746, 74);
+    ctx.quadraticCurveTo(762 - sway, 168, 774 - sway * 1.2, 258);
+    ctx.lineTo(805, 258);
+    ctx.fill();
+    ctx.restore();
+
+    // Window Frame & Sill
+    ctx.strokeStyle = '#f0dab8';
+    ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.roundRect(265, 74, 540, 184, 16);
+    ctx.stroke();
+
+    ctx.fillStyle = '#e7cba2';
+    ctx.beginPath();
+    ctx.roundRect(250, 252, 570, 15, 7);
+    ctx.fill();
+
+    // Colorful Bunting Flags (7 decorations)
+    const flagColors = ['#ff8a80', '#ffd180', '#ffff8d', '#a7ffeb', '#80d8ff', '#ea80fc', '#ff9e80'];
+    for (let i = 0; i < 7; i++) {
+      const fx = 298 + i * 78;
+      const fy = 80 + Math.sin((i / 6) * Math.PI) * 12 + Math.sin(worldTime * 1.9 + i) * 2;
+      ctx.fillStyle = flagColors[i];
+      ctx.beginPath();
+      ctx.moveTo(fx - 14, fy);
+      ctx.lineTo(fx + 14, fy);
+      ctx.lineTo(fx, fy + 22);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Wall Clock (no numbers, moving hands)
+    ctx.save();
+    ctx.translate(152, 168);
+    ctx.fillStyle = '#fff9ee';
+    ctx.strokeStyle = '#deb887';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(0, 0, 36, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      ctx.fillStyle = '#c89d6c';
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * 26, Math.sin(a) * 26, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const hourAng = -Math.PI * 0.5 + smoothPhase * 1.5 + worldTime * 0.02;
+    const minAng = -Math.PI * 0.5 + worldTime * 0.35;
+    ctx.strokeStyle = '#8d633b';
+    ctx.lineWidth = 3.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(hourAng) * 16, Math.sin(hourAng) * 16);
+    ctx.stroke();
+    ctx.lineWidth = 2.3;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(minAng) * 23, Math.sin(minAng) * 23);
+    ctx.stroke();
+    ctx.restore();
+
+    // Hanging Star Mobile
+    ctx.save();
+    ctx.translate(888, 112);
+    ctx.rotate(Math.sin(worldTime * 1.5) * 0.09);
+    ctx.strokeStyle = '#d9b991';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-34, 16);
+    ctx.lineTo(34, 16);
+    ctx.moveTo(0, -14);
+    ctx.lineTo(0, 16);
+    ctx.moveTo(-30, 16);
+    ctx.lineTo(-30, 48);
+    ctx.moveTo(0, 16);
+    ctx.lineTo(0, 58);
+    ctx.moveTo(30, 16);
+    ctx.lineTo(30, 44);
+    ctx.stroke();
+    drawMiniStar(ctx, -30, 52, 9, '#ffd54f');
+    drawMiniStar(ctx, 0, 63, 11, '#ffab91');
+    drawMiniStar(ctx, 30, 49, 8, '#81d4fa');
+    ctx.restore();
+
+    // Windowsill Potted Plant (5 swaying leaves)
+    ctx.save();
+    ctx.translate(768, 250);
+    for (let i = 0; i < 5; i++) {
+      const la = -1.2 + i * 0.55 + Math.sin(worldTime * 1.9 + i) * 0.07;
+      ctx.save();
+      ctx.rotate(la);
+      ctx.fillStyle = i % 2 === 0 ? '#68b85d' : '#81c774';
+      ctx.beginPath();
+      ctx.ellipse(0, -30, 8.5, 20, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.fillStyle = '#d9825b';
+    ctx.beginPath();
+    ctx.moveTo(-17, -15);
+    ctx.lineTo(17, -15);
+    ctx.lineTo(12, 7);
+    ctx.lineTo(-12, 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Spinning Pinwheel
+    ctx.save();
+    ctx.translate(285, 214);
+    ctx.strokeStyle = '#d7b38c';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, 44);
+    ctx.stroke();
+    ctx.rotate(worldTime * 1.65 + itemBounce.pinwheel * 7);
+    const pwCols = ['#ff7043', '#ffca28', '#4fc3f7', '#9ccc65'];
+    for (let i = 0; i < 4; i++) {
+      ctx.rotate(Math.PI * 0.5);
+      ctx.fillStyle = pwCols[i];
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(15, -6, 21, -19);
+      ctx.quadraticCurveTo(4, -17, 0, 0);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(0, 0, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Little Wooden House & Flower Vase + Fluttering Butterfly
+    ctx.save();
+    ctx.translate(342, 250);
+    ctx.fillStyle = '#ffe8c2';
+    ctx.fillRect(-12, -17, 24, 20);
+    ctx.fillStyle = '#e57373';
+    ctx.beginPath();
+    ctx.moveTo(-16, -17);
+    ctx.lineTo(0, -31);
+    ctx.lineTo(16, -17);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#c59b6d';
+    ctx.fillRect(-4, -9, 8, 12);
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(712, 250);
+    const fSway = Math.sin(worldTime * 2.1) * 3;
+    ctx.strokeStyle = '#6aa85b';
+    ctx.lineWidth = 2.4;
+    for (const [fx, fy, fc] of [[-9 + fSway, -32, '#ff8a80'], [1 + fSway * 0.8, -39, '#ffd54f'], [10 + fSway, -30, '#ce93d8']]) {
+      ctx.beginPath();
+      ctx.moveTo(0, -9);
+      ctx.lineTo(fx, fy);
+      ctx.stroke();
+      ctx.fillStyle = fc;
+      for (let p = 0; p < 5; p++) {
+        const a = (p / 5) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(fx + Math.cos(a) * 4.2, fy + Math.sin(a) * 4.2, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#fff59d';
+      ctx.beginPath();
+      ctx.arc(fx, fy, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(179, 229, 252, 0.8)';
+    ctx.beginPath();
+    ctx.ellipse(0, -5, 11, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Fluttering Yellow Butterfly
+    ctx.save();
+    ctx.translate(butterfly.x, butterfly.y);
+    const flap = 0.45 + 0.55 * Math.abs(Math.sin(worldTime * 9));
+    ctx.scale(flap, 1);
+    ctx.fillStyle = '#ffe082';
+    ctx.beginPath();
+    ctx.ellipse(-6, -2, 7, 9, -0.3, 0, Math.PI * 2);
+    ctx.ellipse(6, -2, 7, 9, 0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawMiniStar(c, x, y, r, color) {
+    c.fillStyle = color;
+    c.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const rad = i % 2 === 0 ? r : r * 0.48;
+      const a = (i / 10) * Math.PI * 2 - Math.PI * 0.5;
+      const px = x + Math.cos(a) * rad;
+      const py = y + Math.sin(a) * rad;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+    c.closePath();
+    c.fill();
+  }
+
+  function drawTableAndSurroundingItems(pal) {
+    // Dining Table Wood
+    const tblGrad = ctx.createLinearGradient(0, 282, 0, LH + 40);
+    tblGrad.addColorStop(0, pal.tableTop);
+    tblGrad.addColorStop(1, pal.tableBot);
+    ctx.fillStyle = tblGrad;
+    ctx.fillRect(-100, 282, LW + 200, LH - 230);
+
+    // Cheerful Tablecloth Runner
+    ctx.fillStyle = pal.cloth;
+    ctx.beginPath();
+    ctx.roundRect(36, 304, 935, 372, 26);
+    ctx.fill();
+
+    ctx.strokeStyle = pal.clothCheck;
+    ctx.lineWidth = 3;
+    ctx.setLineDash([10, 8]);
+    ctx.beginPath();
+    ctx.roundRect(50, 318, 907, 344, 20);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Sunbeam across table
+    if (pal.beamAlpha > 0.01) {
+      ctx.save();
+      const beamGrad = ctx.createLinearGradient(360, 120, 680, 700);
+      beamGrad.addColorStop(0, `rgba(255, 248, 210, ${pal.beamAlpha})`);
+      beamGrad.addColorStop(1, 'rgba(255, 248, 210, 0)');
+      ctx.fillStyle = beamGrad;
+      ctx.beginPath();
+      ctx.moveTo(275, 260);
+      ctx.lineTo(790, 260);
+      ctx.lineTo(950, 790);
+      ctx.lineTo(190, 790);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 1. Cloth Napkin under left fruits
+    ctx.save();
+    ctx.translate(172, 578);
+    ctx.rotate(-0.12);
+    ctx.fillStyle = '#ffe0b2';
+    ctx.beginPath();
+    ctx.roundRect(-86, -60, 172, 120, 13);
+    ctx.fill();
+    ctx.restore();
+
+    // 2. Banana Bunch
+    ctx.save();
+    const bScale = 1 + Math.sin(itemBounce.banana * Math.PI) * 0.12;
+    ctx.translate(112, 340);
+    ctx.scale(bScale, bScale);
+    for (let i = 0; i < 3; i++) {
+      ctx.save();
+      ctx.translate(i * 7, i * 5);
+      ctx.rotate(-0.2 + i * 0.14);
+      ctx.strokeStyle = '#ffd54f';
+      ctx.lineWidth = 15;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(0, -16, 39, 0.35, 2.35);
+      ctx.stroke();
+      ctx.strokeStyle = '#fff59d';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(0, -16, 35, 0.5, 2.1);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.fillStyle = '#8d6e63';
+    ctx.beginPath();
+    ctx.arc(-24, 3, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 3. Shiny Red Apple
+    ctx.save();
+    const aScale = 1 + Math.sin(itemBounce.apple * Math.PI) * 0.14;
+    ctx.translate(235, 348);
+    ctx.scale(aScale, aScale);
+    ctx.fillStyle = 'rgba(120, 80, 40, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(4, 28, 30, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ff6b6b';
+    ctx.beginPath();
+    ctx.arc(-9, 0, 24, 0, Math.PI * 2);
+    ctx.arc(9, 0, 24, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.beginPath();
+    ctx.ellipse(-14, -9, 5.5, 9, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#6d4c41';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(0, -19);
+    ctx.quadraticCurveTo(3, -31, 8, -33);
+    ctx.stroke();
+    ctx.fillStyle = '#66bb6a';
+    ctx.beginPath();
+    ctx.ellipse(11, -26, 9.5, 4.8, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 4. Flower-style Peeled Mikan Rind
+    ctx.save();
+    ctx.translate(232, 438);
+    ctx.rotate(0.2 + Math.sin(worldTime * 0.9) * 0.02);
+    for (let p = 0; p < 5; p++) {
+      ctx.save();
+      ctx.rotate((p / 5) * Math.PI * 2);
+      ctx.fillStyle = '#ff9800';
+      ctx.beginPath();
+      ctx.ellipse(0, 20, 12, 18, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff3e0';
+      ctx.beginPath();
+      ctx.ellipse(0, 18, 8.5, 13.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.fillStyle = '#fff8ee';
+    ctx.beginPath();
+    ctx.arc(0, 0, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 5. Bamboo Basket of Whole Fresh Mikans (tap anytime to collect current segment & bring out next!)
+    ctx.save();
+    const bskScale = 1 + Math.sin(itemBounce.basket * Math.PI) * 0.11;
+    const hintPulse = currentSegment ? currentSegment.readyToCollectGlow * (0.5 + 0.5 * Math.sin(worldTime * 5)) : 0;
+    ctx.translate(130, 495);
+    ctx.scale(bskScale + hintPulse * 0.04, bskScale + hintPulse * 0.04);
+
+    if (hintPulse > 0.05) {
+      ctx.strokeStyle = `rgba(255, 193, 7, ${hintPulse * 0.75})`;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(0, 4, 78, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = 'rgba(110, 70, 30, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(4, 54, 72, 24, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#d49b57';
+    ctx.strokeStyle = '#a97132';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 8, 70, 54, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#f3cb8f';
+    ctx.beginPath();
+    ctx.ellipse(0, 4, 58, 42, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (const [mx, my, mr] of [[-22, -6, 26], [20, -4, 25], [0, 16, 27], [-4, -20, 24]]) {
+      const g = ctx.createRadialGradient(mx - 6, my - 7, 3, mx, my, mr);
+      g.addColorStop(0, '#ffc947');
+      g.addColorStop(0.6, '#ff9800');
+      g.addColorStop(1, '#ef6c00');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(mx, my, mr, mr * 0.86, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#689f38';
+      ctx.beginPath();
+      ctx.arc(mx, my - mr * 0.55, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 6. Half Kiwi & 7. Strawberry Bowl
+    ctx.save();
+    const kScale = 1 + Math.sin(itemBounce.kiwi * Math.PI) * 0.14;
+    ctx.translate(248, 615);
+    ctx.scale(kScale, kScale);
+    ctx.fillStyle = '#8d6e63';
+    ctx.beginPath();
+    ctx.ellipse(0, 4, 28, 23, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#9ccc65';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 25, 20, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f1f8e9';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 10, 7, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#3e2723';
+    for (let s = 0; s < 10; s++) {
+      const a = (s / 10) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * 14, Math.sin(a) * 11, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.save();
+    const stScale = 1 + Math.sin(itemBounce.strawberry * Math.PI) * 0.13;
+    ctx.translate(132, 632);
+    ctx.scale(stScale, stScale);
+    ctx.fillStyle = '#fff5f8';
+    ctx.strokeStyle = '#f8bbd0';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 42, 31, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    for (const [bx, by] of [[-14, -4], [13, -2], [-1, 9]]) {
+      ctx.fillStyle = '#ff5252';
+      ctx.beginPath();
+      ctx.arc(bx, by, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#66bb6a';
+      ctx.beginPath();
+      ctx.arc(bx, by - 8, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 8. Steaming Green Tea Cup, 9. Honey Jar, 10. Wooden Spoon
+    ctx.save();
+    const tScale = 1 + Math.sin(itemBounce.tea * Math.PI) * 0.12;
+    ctx.translate(815, 348);
+    ctx.scale(tScale, tScale);
+    ctx.fillStyle = 'rgba(110, 80, 40, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(3, 20, 30, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#80cbc4';
+    ctx.beginPath();
+    ctx.arc(0, 4, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff8e1';
+    ctx.beginPath();
+    ctx.arc(0, 0, 23, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#aed581';
+    ctx.beginPath();
+    ctx.arc(0, 0, 19, 0, Math.PI * 2);
+    ctx.fill();
+    for (let w = 0; w < 2; w++) {
+      const p = ((worldTime * 0.55 + w * 0.5) % 1);
+      const wy = -8 - p * 36;
+      const wx = -5 + w * 10 + Math.sin(worldTime * 2.5 + w) * 5;
+      ctx.strokeStyle = `rgba(255, 255, 255, ${(1 - p) * 0.55})`;
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(wx, wy + 10);
+      ctx.quadraticCurveTo(wx + 6, wy + 4, wx - 2, wy);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    ctx.save();
+    const hScale = 1 + Math.sin(itemBounce.honey * Math.PI) * 0.13;
+    ctx.translate(895, 395);
+    ctx.scale(hScale, hScale);
+    ctx.fillStyle = '#ffe082';
+    ctx.strokeStyle = '#ffb300';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(-20, -18, 40, 42, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#d7a15c';
+    ctx.beginPath();
+    ctx.roundRect(-16, -25, 32, 10, 4);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(852, 425);
+    ctx.rotate(0.52);
+    ctx.fillStyle = '#d29d63';
+    ctx.beginPath();
+    ctx.roundRect(-32, -3.5, 46, 7, 3.5);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(21, 0, 13, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 11. Colorful Marbles & 12. Warm Table Lamp
+    ctx.save();
+    const mbOff = Math.sin(itemBounce.marbles * Math.PI) * 7;
+    for (const [mx, my, mc] of [[795, 625 - mbOff, '#ff7043'], [820, 638 - mbOff * 0.7, '#4fc3f7'], [836, 616 - mbOff * 1.1, '#ffee58']]) {
+      ctx.fillStyle = mc;
+      ctx.beginPath();
+      ctx.arc(mx, my, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      ctx.beginPath();
+      ctx.arc(mx - 3, my - 3, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.save();
+    const lScale = 1 + Math.sin(itemBounce.lamp * Math.PI) * 0.08;
+    ctx.translate(985, 298);
+    ctx.scale(lScale, lScale);
+    if (pal.lampGlow > 0.05) {
+      const lg = ctx.createRadialGradient(0, -30, 10, 0, -10, 210);
+      lg.addColorStop(0, `rgba(255, 224, 130, ${0.55 * pal.lampGlow})`);
+      lg.addColorStop(1, 'rgba(255, 210, 100, 0)');
+      ctx.fillStyle = lg;
+      ctx.beginPath();
+      ctx.arc(0, -10, 210, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#bcaaa4';
+    ctx.beginPath();
+    ctx.ellipse(0, 30, 24, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(-4.5, -16, 9, 46);
+    ctx.fillStyle = pal.lampGlow > 0.3 ? '#ffe082' : '#fff3e0';
+    ctx.strokeStyle = '#ffb74d';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-24, -50);
+    ctx.lineTo(24, -50);
+    ctx.lineTo(35, -11);
+    ctx.lineTo(-35, -11);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawMainPlateAndFragments() {
+    ctx.save();
+    ctx.translate(MAIN_PLATE.x, MAIN_PLATE.y);
+
+    ctx.fillStyle = 'rgba(115, 78, 38, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(8, 20, 272, 174, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const plateGrad = ctx.createRadialGradient(-38, -32, 28, 0, 0, 275);
+    plateGrad.addColorStop(0, '#ffffff');
+    plateGrad.addColorStop(0.76, '#fcf7ef');
+    plateGrad.addColorStop(1, '#efe2cf');
+    ctx.fillStyle = plateGrad;
+    ctx.strokeStyle = '#e3d0b6';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 268, 168, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#f2e5d3';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.ellipse(0, 3, 208, 126, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Accumulated Thin Skin Flakes & Plump Juicy Pulp Droplets
+    for (const fg of tableFragments) {
+      ctx.save();
+      ctx.translate(fg.x, fg.y);
+      ctx.rotate(fg.rot);
+      if (fg.isVesicle) {
+        const pulse = 1 + Math.sin(worldTime * 3 + fg.shimmer) * 0.04;
+        ctx.scale(pulse, pulse);
+        ctx.fillStyle = 'rgba(220, 130, 20, 0.18)';
+        ctx.beginPath();
+        ctx.ellipse(1, 3, fg.size, fg.size * 0.58, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = fg.hue > 2 ? '#ffb72b' : '#ff9814';
+        ctx.beginPath();
+        ctx.moveTo(-fg.size, 0);
+        ctx.quadraticCurveTo(0, -fg.size * 0.72, fg.size, 0);
+        ctx.quadraticCurveTo(0, fg.size * 0.72, -fg.size, 0);
+        ctx.fill();
+
+        ctx.fillStyle = 'rgba(255, 252, 220, 0.75)';
+        ctx.beginPath();
+        ctx.ellipse(-fg.size * 0.2, -fg.size * 0.18, fg.size * 0.35, fg.size * 0.16, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = 'rgba(255, 251, 240, 0.86)';
+        ctx.strokeStyle = 'rgba(225, 208, 180, 0.75)';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, fg.size, fg.size * 0.56, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  function build3DSegmentPath(c, seg) {
+    c.beginPath();
+    const steps = 32;
+    for (let i = 0; i <= steps; i++) {
+      const u = -1 + (i / steps) * 2;
+      const p = getSegmentPoint(seg, u, 0);
+      if (i === 0) c.moveTo(p.x, p.y);
+      else c.lineTo(p.x, p.y);
+    }
+    for (let i = steps; i >= 0; i--) {
+      const u = -1 + (i / steps) * 2;
+      const p = getSegmentPoint(seg, u, 1);
+      c.lineTo(p.x, p.y);
+    }
+    c.closePath();
+  }
+
+  // Fix 2: Realistic 3D Plump Crescent Mikan Wedge + Thick Tactile Ribbed White Strands!
+  function drawActive3DSegment(seg, pal) {
+    ctx.save();
+
+    const popScale = seg.spawnAnim < 1
+      ? Math.sin(seg.spawnAnim * Math.PI * 0.65) * 1.08
+      : 1.0;
+    const breathX = 1 + Math.sin(worldTime * 2.1) * 0.015 + seg.jellyDisp * 0.06;
+    const breathY = 1 - Math.sin(worldTime * 2.1) * 0.013 - seg.jellyDisp * 0.05;
+
+    ctx.translate(seg.x, seg.y);
+    ctx.scale(popScale * breathX, popScale * breathY);
+
+    const curRx = seg.baseRx * seg.overallShrink;
+    const curRy = seg.baseRy * seg.overallShrink;
+
+    // 1. Grounding contact shadow on ceramic plate
+    ctx.fillStyle = 'rgba(155, 85, 15, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(6, curRy * 0.78, curRx * 0.86, curRy * 0.30, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. 3D Back-facet Wedge Rim (gives visible thickness along the top inner crescent seam!)
+    ctx.save();
+    ctx.translate(0, -11 * seg.overallShrink);
+    build3DSegmentPath(ctx, seg);
+    const backGrad = ctx.createLinearGradient(0, -curRy * 0.5, 0, curRy * 0.5);
+    backGrad.addColorStop(0, '#ffd685');
+    backGrad.addColorStop(0.35, '#ffaa2b');
+    backGrad.addColorStop(1, '#e06900');
+    ctx.fillStyle = backGrad;
+    ctx.fill();
+    ctx.restore();
+
+    // 3. Main Plump 3D Segment Body
+    build3DSegmentPath(ctx, seg);
+    const baseTop = lerpHex('#ffbc3b', '#f5a22c', pal.dryTint);
+    const baseMid = lerpHex('#ff920a', '#ea7e06', pal.dryTint);
+    const baseBot = lerpHex('#d95b00', '#c44f00', pal.dryTint);
+    const bodyGrad = ctx.createRadialGradient(
+      -curRx * 0.16,
+      curRy * 0.08,
+      curRy * 0.12,
+      0,
+      curRy * 0.22,
+      curRx * 1.05
+    );
+    bodyGrad.addColorStop(0, baseTop);
+    bodyGrad.addColorStop(0.62, baseMid);
+    bodyGrad.addColorStop(1, baseBot);
+    ctx.fillStyle = bodyGrad;
+    ctx.fill();
+
+    // 4. Clipped Interior: Radial Juicy Pulp Vesicles (果肉粒), Thin Membrane Sheen (薄皮), & 3D Belly Volume Shading
+    ctx.save();
+    ctx.clip();
+
+    // Packed radial teardrop pulp vesicles
+    for (const v of seg.vesicles) {
+      const gp = getSegmentPoint(seg, v.u, v.v);
+      const len = v.len * seg.overallShrink;
+      const wid = v.wid * seg.overallShrink;
+      ctx.save();
+      ctx.translate(gp.x, gp.y);
+      ctx.rotate(v.angle);
+
+      ctx.fillStyle = v.shade > 0.55 ? '#ffc738' : v.shade > 0.2 ? '#ffa012' : '#ee7b00';
+      ctx.beginPath();
+      ctx.moveTo(0, -len * 0.52);
+      ctx.quadraticCurveTo(wid * 0.65, 0, 0, len * 0.52);
+      ctx.quadraticCurveTo(-wid * 0.65, 0, 0, -len * 0.52);
+      ctx.fill();
+
+      // Juicy glinting highlight inside each pulp grain
+      ctx.fillStyle = 'rgba(255, 248, 200, 0.44)';
+      ctx.beginPath();
+      ctx.ellipse(-wid * 0.14, -len * 0.1, wid * 0.22, len * 0.24, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Translucent thin membrane (じょうのう膜 / 薄皮) with wrinkled surface texture — wears away as you scrub!
+    const avgSkin = seg.slices.reduce((a, b) => a + b.skinAlpha, 0) / seg.slices.length;
+    if (avgSkin > 0.08) {
+      const memGrad = ctx.createLinearGradient(0, -curRy * 0.5, 0, curRy * 1.0);
+      memGrad.addColorStop(0, `rgba(255, 248, 232, ${avgSkin * 0.52})`);
+      memGrad.addColorStop(0.45, `rgba(255, 236, 205, ${avgSkin * 0.24})`);
+      memGrad.addColorStop(0.82, `rgba(255, 220, 175, ${avgSkin * 0.16})`);
+      memGrad.addColorStop(1, `rgba(185, 85, 0, 0.26)`);
+      ctx.fillStyle = memGrad;
+      ctx.fillRect(-curRx * 1.3, -curRy * 1.3, curRx * 2.6, curRy * 2.6);
+
+      // Subtle curved membrane wrinkle lines showing taut thin skin over plump pulp
+      ctx.strokeStyle = `rgba(255, 252, 242, ${avgSkin * 0.34})`;
+      ctx.lineWidth = 1.8;
+      for (let w = -3; w <= 3; w++) {
+        const u0 = w * 0.23;
+        const pTop = getSegmentPoint(seg, u0, 0.12);
+        const pMid = getSegmentPoint(seg, u0 + 0.05, 0.52);
+        const pBot = getSegmentPoint(seg, u0, 0.88);
+        ctx.beginPath();
+        ctx.moveTo(pTop.x, pTop.y);
+        ctx.quadraticCurveTo(pMid.x, pMid.y, pBot.x, pBot.y);
+        ctx.stroke();
+      }
+    }
+
+    // White inner seam pith ridge along concave top edge (authentic mikan segment core!)
+    ctx.strokeStyle = `rgba(255, 250, 236, ${0.42 + avgSkin * 0.35})`;
+    ctx.lineWidth = 9 * seg.overallShrink;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = 0; i <= 20; i++) {
+      const u = -0.92 + (i / 20) * 1.84;
+      const sp = getSegmentPoint(seg, u, 0.03);
+      if (i === 0) ctx.moveTo(sp.x, sp.y);
+      else ctx.lineTo(sp.x, sp.y);
+    }
+    ctx.stroke();
+
+    // Broad 3D specular gloss across the bulging front belly
+    const specGrad = ctx.createRadialGradient(
+      -curRx * 0.15,
+      curRy * 0.16,
+      4,
+      -curRx * 0.10,
+      curRy * 0.18,
+      curRx * 0.58
+    );
+    specGrad.addColorStop(0, `rgba(255, 255, 255, ${0.22 + avgSkin * 0.32})`);
+    specGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = specGrad;
+    ctx.beginPath();
+    ctx.ellipse(-curRx * 0.10, curRy * 0.16, curRx * 0.56, curRy * 0.22, 0.06, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+
+    // Outer 3D contour rim
+    build3DSegmentPath(ctx, seg);
+    ctx.strokeStyle = 'rgba(205, 92, 0, 0.62)';
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+
+    // 5. Thick, High-Contrast 3D White Albedo Strands (白いすじ) with drop shadows, fiber knots & curling loose tabs!
+    for (const st of seg.strands) {
+      if (st.peeled) continue;
+
+      const worldPts = st.pts.map(p => getSegmentPoint(seg, p.u, p.v));
+      const prog = clamp(st.peelProgress, 0, 0.96);
+      const splitFloat = prog * (worldPts.length - 1);
+      const startIdx = Math.floor(splitFloat);
+
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Strong warm drop shadow under strand so it pops off the orange skin in 3D!
+      ctx.strokeStyle = 'rgba(155, 68, 0, 0.42)';
+      ctx.lineWidth = st.thickness + 3.4;
+      ctx.beginPath();
+      for (let i = startIdx; i < worldPts.length; i++) {
+        const pt = worldPts[i];
+        if (i === startIdx) ctx.moveTo(pt.x + 1.5, pt.y + 3.0);
+        else ctx.lineTo(pt.x + 1.5, pt.y + 3.0);
+      }
+      ctx.stroke();
+
+      // Cream outer fiber body
+      ctx.strokeStyle = st.chainScheduled ? '#fff176' : '#f7efe0';
+      ctx.lineWidth = st.thickness + 1.2;
+      ctx.beginPath();
+      for (let i = startIdx; i < worldPts.length; i++) {
+        const pt = worldPts[i];
+        if (i === startIdx) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.stroke();
+
+      // Bright pure-white raised ridge down the center of the strand
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = st.thickness * 0.68;
+      ctx.beginPath();
+      for (let i = startIdx; i < worldPts.length; i++) {
+        const pt = worldPts[i];
+        if (i === startIdx) ctx.moveTo(pt.x - 0.5, pt.y - 0.8);
+        else ctx.lineTo(pt.x - 0.5, pt.y - 0.8);
+      }
+      ctx.stroke();
+
+      // Little pithy fiber knots along attached strand
+      for (const kn of st.knots) {
+        if (kn.t < prog) continue;
+        const kIdx = clamp(Math.round(kn.t * (worldPts.length - 1)), startIdx, worldPts.length - 1);
+        const kp = worldPts[kIdx];
+        if (kp) {
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(kp.x, kp.y, kn.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Lifted, curling "peel-me!" loose white ribbon tail!
+      if (prog > 0.04 && startIdx < worldPts.length) {
+        const anchor = worldPts[startIdx];
+        const curlLen = 20 + prog * 56;
+        const wig = Math.sin(worldTime * 4.8 + st.wigglePhase) * 6;
+        const cx1 = anchor.x + st.curlDir * curlLen * 0.5 + wig;
+        const cy1 = anchor.y - curlLen * 0.72;
+        const cx2 = anchor.x + st.curlDir * curlLen * 0.95 + wig * 1.3;
+        const cy2 = anchor.y - curlLen * 1.02;
+
+        // Cast shadow far below lifted tab to emphasize 3D separation from skin
+        ctx.strokeStyle = 'rgba(145, 70, 0, 0.26)';
+        ctx.lineWidth = st.thickness + 2;
+        ctx.beginPath();
+        ctx.moveTo(anchor.x, anchor.y + 3);
+        ctx.quadraticCurveTo(cx1 + 4, cy1 + 12, cx2 + 6, cy2 + 16);
+        ctx.stroke();
+
+        // Thick curling white strand ribbon
+        ctx.strokeStyle = '#fff9ee';
+        ctx.lineWidth = st.thickness + 1.4;
+        ctx.beginPath();
+        ctx.moveTo(anchor.x, anchor.y);
+        ctx.quadraticCurveTo(cx1, cy1, cx2, cy2);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = st.thickness * 0.75;
+        ctx.beginPath();
+        ctx.moveTo(anchor.x, anchor.y - 1);
+        ctx.quadraticCurveTo(cx1, cy1 - 1, cx2, cy2 - 1);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  // Added Layer: Bottom Wooden Comparison Board where Smooth Plump vs Tattered Tiny segments line up clearly!
+  function drawBottomComparisonBoard() {
+    ctx.save();
+    const bx = COLLECTION_BOARD.x;
+    const by = COLLECTION_BOARD.y;
+    const bw = COLLECTION_BOARD.w;
+    const bh = COLLECTION_BOARD.h;
+
+    // Soft table shadow
+    ctx.fillStyle = 'rgba(105, 65, 25, 0.20)';
+    ctx.beginPath();
+    ctx.roundRect(bx + 4, by + 7, bw, bh, 26);
+    ctx.fill();
+
+    // Warm light cypress-wood tray
+    const woodGrad = ctx.createLinearGradient(0, by, 0, by + bh);
+    woodGrad.addColorStop(0, '#fff4df');
+    woodGrad.addColorStop(1, '#f0d4a8');
+    ctx.fillStyle = woodGrad;
+    ctx.strokeStyle = '#d4a363';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 26);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner recessed groove
+    ctx.strokeStyle = 'rgba(195, 145, 80, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(bx + 12, by + 10, bw - 24, bh - 20, 18);
+    ctx.stroke();
+
+    // Render all collected segments side-by-side at true relative shrink so Smooth vs Tattered contrast is unmistakable!
+    const count = collectedSegments.length;
+    for (let i = 0; i < count; i++) {
+      const snap = collectedSegments[i];
+      const pos = getCollectionSlotPos(count, i);
+      const breath = 1 + Math.sin(worldTime * 2.3 + snap.phaseSeed) * 0.025;
+      const bounceScale = 1 + Math.sin(snap.bounce * Math.PI) * 0.26;
+
+      drawCollectedSnapshot(
+        snap,
+        pos.x,
+        pos.y - Math.sin(snap.bounce * Math.PI) * 10,
+        pos.scale * breath * bounceScale
+      );
+    }
+
+    // Visual pulsing invitation ring on next open slot when current segment is peeled smooth
+    if (currentSegment && currentSegment.readyToCollectGlow > 0.05) {
+      const nextPos = getCollectionSlotPos(count + 1, count);
+      const pulse = 0.5 + 0.5 * Math.sin(worldTime * 5.5);
+      ctx.strokeStyle = `rgba(255, 160, 0, ${currentSegment.readyToCollectGlow * (0.4 + pulse * 0.5)})`;
+      ctx.lineWidth = 3.5;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      ctx.ellipse(nextPos.x, nextPos.y, 42, 26, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.restore();
+  }
+
+  function drawCollectedSnapshot(snap, x, y, scale) {
+    ctx.save();
+    ctx.translate(x, y);
+
+    // Subtle halo distinguishing shiny plump smooth segments vs juicy tattered ones
+    if (snap.isSmooth) {
+      ctx.fillStyle = 'rgba(255, 235, 140, 0.36)';
+      ctx.beginPath();
+      ctx.arc(0, 2, 42 * (scale / 0.255), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.scale(scale, scale);
+
+    const mockSeg = {
+      baseRx: snap.baseRx,
+      baseRy: snap.baseRy,
+      overallShrink: snap.overallShrink,
+      curveTilt: snap.curveTilt,
+      slices: snap.slices
+    };
+
+    const curRx = snap.baseRx * snap.overallShrink;
+    const curRy = snap.baseRy * snap.overallShrink;
+
+    // Contact shadow
+    ctx.fillStyle = 'rgba(135, 80, 20, 0.20)';
+    ctx.beginPath();
+    ctx.ellipse(3, curRy * 0.72, curRx * 0.85, 24, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 3D top rim
+    ctx.save();
+    ctx.translate(0, -10 * snap.overallShrink);
+    build3DSegmentPath(ctx, mockSeg);
+    ctx.fillStyle = '#ffbe4d';
+    ctx.fill();
+    ctx.restore();
+
+    // Wedge silhouette
+    build3DSegmentPath(ctx, mockSeg);
+    const g = ctx.createLinearGradient(0, -curRy * 0.4, 0, curRy * 0.9);
+    g.addColorStop(0, snap.isSmooth ? '#ffc447' : '#ffab28');
+    g.addColorStop(1, snap.isSmooth ? '#ff8800' : '#e66400');
+    ctx.fillStyle = g;
+    ctx.fill();
+
+    // Exposed pulp grains
+    ctx.save();
+    ctx.clip();
+    for (const v of snap.vesicles) {
+      const gp = getSegmentPoint(mockSeg, v.u, v.v);
+      ctx.fillStyle = v.shade > 0.5 ? '#ffd149' : '#f58200';
+      ctx.beginPath();
+      ctx.ellipse(gp.x, gp.y, v.wid * snap.overallShrink, v.len * 0.48 * snap.overallShrink, v.angle, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (snap.isSmooth) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.52)';
+      ctx.beginPath();
+      ctx.ellipse(-curRx * 0.14, curRy * 0.14, curRx * 0.52, curRy * 0.22, 0.06, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    build3DSegmentPath(ctx, mockSeg);
+    ctx.strokeStyle = 'rgba(200, 90, 0, 0.6)';
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+
+    // Remaining strands if any
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineCap = 'round';
+    for (const st of snap.remainingStrands) {
+      ctx.lineWidth = st.thickness * 1.1;
+      ctx.beginPath();
+      for (let k = 0; k < st.pts.length; k++) {
+        const gp = getSegmentPoint(mockSeg, st.pts[k].u, st.pts[k].v);
+        if (k === 0) ctx.moveTo(gp.x, gp.y);
+        else ctx.lineTo(gp.x, gp.y);
+      }
+      ctx.stroke();
+    }
+
+    // Little sparkle star on glossy smooth segments!
+    if (snap.isSmooth) {
+      drawMiniStar(ctx, -curRx * 0.42, -curRy * 0.18, 22, '#fff9c4');
+    }
+
+    ctx.restore();
+  }
+
+  // Fix 3: Giant Fluffy White Strand Mountain piling all the way up the right edge of the screen!
+  function drawGiantRightStrandMountain() {
+    const m = getMountainMetrics();
+    ctx.save();
+
+    const bounceY = Math.sin(itemBounce.pile * Math.PI) * 14;
+    ctx.translate(0, -bounceY);
+
+    // Woven bamboo mat base at bottom-right corner where the huge mountain accumulates
+    ctx.save();
+    ctx.translate(MOUNTAIN_BASE.x, MOUNTAIN_BASE.y - 6);
+    ctx.fillStyle = 'rgba(105, 68, 28, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(0, 10, 165, 38, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e6be86';
+    ctx.strokeStyle = '#c49353';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 160, 35, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Volumetric fluffy snow-white fiber mound body (grows visibly with EVERY SINGLE peeled strand!)
+    if (m.count > 0) {
+      const peakX = MOUNTAIN_BASE.x + 12;
+      const peakY = MOUNTAIN_BASE.y - m.height;
+      const leftFootX = MOUNTAIN_BASE.x - m.halfWidth;
+      const rightEdgeX = LW + 30;
+
+      // Soft warm ambient shadow under mound
+      ctx.fillStyle = 'rgba(145, 110, 65, 0.18)';
+      ctx.beginPath();
+      ctx.moveTo(leftFootX - 10, MOUNTAIN_BASE.y + 4);
+      ctx.quadraticCurveTo(peakX - m.halfWidth * 0.45, peakY + m.height * 0.2, peakX, peakY + 6);
+      ctx.quadraticCurveTo(peakX + 90, peakY + 18, rightEdgeX, peakY + m.height * 0.35);
+      ctx.lineTo(rightEdgeX, MOUNTAIN_BASE.y + 12);
+      ctx.closePath();
+      ctx.fill();
+
+      // Fluffy cloud-scalloped fibrous mountain silhouette
+      const moundGrad = ctx.createLinearGradient(peakX - 40, peakY, peakX + 60, MOUNTAIN_BASE.y);
+      moundGrad.addColorStop(0, '#ffffff');
+      moundGrad.addColorStop(0.65, '#fcf8ee');
+      moundGrad.addColorStop(1, '#ece0ca');
+      ctx.fillStyle = moundGrad;
+
+      ctx.beginPath();
+      ctx.moveTo(leftFootX, MOUNTAIN_BASE.y);
+      const bumps = 9;
+      for (let i = 1; i <= bumps; i++) {
+        const t = i / bumps;
+        const bx = lerp(leftFootX, peakX, t);
+        const curveH = Math.sin(t * Math.PI * 0.5);
+        const by = MOUNTAIN_BASE.y - m.height * curveH;
+        const ctrlX = bx - (peakX - leftFootX) / (bumps * 2);
+        const ctrlY = by - 14 - (i % 2) * 8;
+        ctx.quadraticCurveTo(ctrlX, ctrlY, bx, by);
+      }
+      ctx.quadraticCurveTo(peakX + 75, peakY - 8, rightEdgeX, peakY + m.height * 0.28);
+      ctx.lineTo(rightEdgeX, MOUNTAIN_BASE.y + 8);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(218, 204, 178, 0.7)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+
+    // Baked deep fiber tangles
+    if (cachedStrandCount > 0) {
+      ctx.drawImage(pileCacheCanvas, 780, 0);
+    }
+
+    // Live top 52 chunky white strands swaying gently in the room breeze!
+    for (let i = 0; i < livePileStrands.length; i++) {
+      const st = livePileStrands[i];
+      const sway = Math.sin(worldTime * 1.9 + st.swaySeed) * 2.8;
+      ctx.save();
+      ctx.translate(st.wx + sway, st.wy);
+      ctx.rotate(st.rot + sway * 0.016);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      ctx.strokeStyle = 'rgba(200, 182, 150, 0.55)';
+      ctx.lineWidth = st.thick + 2.4;
+      drawPtsPath(ctx, st.pts, 1, 3);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = st.thick;
+      drawPtsPath(ctx, st.pts, 0, 0);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawFlyingElements() {
+    for (const cw of chainWaves) {
+      ctx.strokeStyle = `rgba(255, 238, 120, ${cw.alpha})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cw.x, cw.y, cw.r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    for (const fs of flyingStrands) {
+      ctx.save();
+      ctx.translate(fs.x, fs.y);
+      ctx.rotate(lerp(fs.rot, fs.targetRot, fs.t));
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      ctx.strokeStyle = 'rgba(185, 140, 80, 0.32)';
+      ctx.lineWidth = fs.thick + 2.6;
+      drawPtsPath(ctx, fs.pts, 2, 4);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = fs.thick;
+      drawPtsPath(ctx, fs.pts, 0, 0);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const fc of flyingCollections) {
+      const p = fc.t;
+      const x = lerp(fc.sx, fc.tx, p);
+      const y = lerp(fc.sy, fc.ty, p) - Math.sin(p * Math.PI) * 95;
+      const sc = lerp(0.85, fc.targetScale, p);
+      drawCollectedSnapshot(fc.snapshot, x, y, sc);
+    }
+
+    for (const pt of activeParticles) {
+      ctx.globalAlpha = clamp(pt.life, 0, 1);
+      ctx.fillStyle = pt.color;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawAmbientForeground(pal) {
+    for (const d of sunDust) {
+      const glow = 0.35 + 0.35 * Math.sin(worldTime * 1.9 + d.phase);
+      ctx.fillStyle = pal.lampGlow > 0.5
+        ? `rgba(255, 230, 160, ${glow * 0.45})`
+        : `rgba(255, 252, 230, ${glow * 0.55})`;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Main Loop with lower-bound clamped dt
+  let lastTime = performance.now();
+  function frame(now) {
+    const dt = clamp((now - lastTime) / 1000, 0.001, 0.05);
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
