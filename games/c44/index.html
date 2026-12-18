@@ -1,0 +1,3175 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>いちばん さいご に ついた ひと が かち</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #87CEEB;
+    touch-action: none;
+    font-family: "Hiragino Maru Gothic ProN", "Rounded Mplus 1c", "Yu Gothic", sans-serif;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // Logical coordinate system (height 800, width adapts smoothly to iPad landscape)
+  let W = 1200;
+  let H = 800;
+  let dpr = 1;
+
+  // =========================================================
+  // Web Audio API Procedural Sound Synthesizer (No external files)
+  // =========================================================
+  class SoundEngine {
+    constructor() {
+      this.ctx = null;
+      this.muted = false;
+    }
+    unlock() {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        if (!this.ctx) this.ctx = new AC();
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+      } catch (e) {}
+    }
+    tone(freq, dur, type = 'sine', vol = 0.14, delay = 0, slideTo = null) {
+      if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+      try {
+        const t0 = this.ctx.currentTime + delay;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, t0);
+        if (slideTo !== null) {
+          osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
+        }
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(vol, t0 + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.02);
+      } catch (e) {}
+    }
+    noise(dur, vol = 0.1, delay = 0, filterFreq = 1800) {
+      if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+      try {
+        const t0 = this.ctx.currentTime + delay;
+        const len = Math.max(1, Math.floor(this.ctx.sampleRate * dur));
+        const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = filterFreq;
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(vol, t0);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        src.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        src.start(t0);
+      } catch (e) {}
+    }
+    playPush(chainStep = 0) {
+      const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+      const base = scale[Math.min(chainStep, scale.length - 1)];
+      this.tone(base * 0.75, 0.14, 'triangle', 0.18, 0, base * 1.25);
+      this.tone(base * 1.5, 0.11, 'sine', 0.11, 0.04);
+    }
+    playBell() {
+      this.tone(1318.5, 0.15, 'sine', 0.1, 0);
+      this.tone(1567.98, 0.2, 'sine', 0.1, 0.06);
+    }
+    playBrake() {
+      this.noise(0.08, 0.06, 0, 950);
+      this.tone(240, 0.08, 'triangle', 0.07, 0, 150);
+    }
+    playStar() {
+      this.tone(987.77, 0.09, 'sine', 0.09, 0);
+      this.tone(1318.51, 0.16, 'sine', 0.1, 0.04);
+    }
+    playShutter() {
+      this.noise(0.07, 0.15, 0, 3200);
+      this.tone(880, 0.11, 'triangle', 0.12, 0.03);
+      this.tone(1174.66, 0.17, 'sine', 0.13, 0.09);
+    }
+    playStageAdvance(stageIdx) {
+      const chords = [
+        [440, 554.37, 659.25],
+        [523.25, 659.25, 783.99],
+        [587.33, 739.99, 880],
+        [659.25, 830.61, 987.77, 1318.5]
+      ];
+      const notes = chords[Math.min(stageIdx, chords.length - 1)];
+      notes.forEach((n, i) => this.tone(n, 0.34, 'triangle', 0.11, i * 0.07));
+    }
+    playStartWhistle() {
+      this.tone(523.25, 0.12, 'square', 0.07, 0);
+      this.tone(659.25, 0.12, 'square', 0.07, 0.14);
+      this.tone(1046.5, 0.32, 'square', 0.09, 0.28);
+    }
+    playEarlyFailGag() {
+      this.tone(523.25, 0.18, 'sawtooth', 0.1, 0);
+      this.tone(659.25, 0.18, 'sawtooth', 0.1, 0);
+      this.tone(783.99, 0.22, 'sawtooth', 0.1, 0.16);
+      this.tone(392.0, 0.25, 'sawtooth', 0.13, 0.44, 370.0);
+      this.tone(369.99, 0.25, 'sawtooth', 0.13, 0.72, 349.2);
+      this.tone(349.23, 0.25, 'sawtooth', 0.13, 1.0, 329.6);
+      this.tone(329.63, 0.7, 'sawtooth', 0.15, 1.28, 196.0);
+    }
+    playGrandVictoryFanfare() {
+      const melody = [
+        [523.25, 0.0, 0.16],
+        [523.25, 0.18, 0.14],
+        [523.25, 0.34, 0.14],
+        [659.25, 0.5, 0.34],
+        [587.33, 0.88, 0.16],
+        [659.25, 1.06, 0.16],
+        [783.99, 1.24, 0.4],
+        [1046.5, 1.68, 0.8]
+      ];
+      melody.forEach(([f, d, l]) => {
+        this.tone(f, l, 'triangle', 0.16, d);
+        this.tone(f * 0.5, l, 'sawtooth', 0.07, d);
+      });
+      [523.25, 659.25, 783.99, 1046.5].forEach(f => {
+        this.tone(f, 0.9, 'sine', 0.09, 1.68);
+      });
+    }
+    playFirework() {
+      this.noise(0.2, 0.1, 0, 1400);
+      this.tone(660 + Math.random() * 500, 0.24, 'sine', 0.08, 0.02, 240);
+    }
+  }
+
+  const sfx = new SoundEngine();
+
+  // =========================================================
+  // 10 Distinct Animal Runner Species (物量: 動物ランナー10種以上 -> 10種)
+  // =========================================================
+  const ANIMAL_SPECIES = [
+    { id: 'rabbit',   body: '#FFF9F2', accent: '#FF8FAB', bike: '#FF595E', bg: '#FFE5EC', size: 1.0  },
+    { id: 'bear',     body: '#9C6644', accent: '#F3D5B5', bike: '#4ECDC4', bg: '#D8F3DC', size: 1.07 },
+    { id: 'elephant', body: '#90A4AE', accent: '#CFD8DC', bike: '#FFB703', bg: '#FFF3B0', size: 1.14 },
+    { id: 'giraffe',  body: '#FFD166', accent: '#9C5A25', bike: '#43AA8B', bg: '#E0FBFC', size: 1.1  },
+    { id: 'panda',    body: '#FFFFFF', accent: '#2B2D42', bike: '#4CC9F0', bg: '#BDE0FE', size: 1.05 },
+    { id: 'penguin',  body: '#2E3A59', accent: '#FF9F1C', bike: '#3A86FF', bg: '#CAF0F8', size: 0.96 },
+    { id: 'lion',     body: '#F4A261', accent: '#9E4718', bike: '#E63946', bg: '#FFE8D6', size: 1.07 },
+    { id: 'frog',     body: '#70E000', accent: '#C7F9CC', bike: '#FF9E00', bg: '#E9F5DB', size: 0.95 },
+    { id: 'pig',      body: '#FF99AC', accent: '#FF4D6D', bike: '#9B5DE5', bg: '#F3D9FA', size: 1.03 },
+    { id: 'fox',      body: '#F77F00', accent: '#FFF3E0', bike: '#06D6A0', bg: '#FFD6A5', size: 1.0  }
+  ];
+
+  // =========================================================
+  // 4 Distinct Time Stages (朝 -> 昼 -> 夕方 -> 夕暮れのフィナーレ)
+  // =========================================================
+  const TIME_STAGES = [
+    {
+      // Stage 0: 朝 (爽やかな朝空・朝日)
+      skyTop: [122, 208, 250],
+      skyMid: [195, 238, 255],
+      skyBot: [255, 246, 210],
+      grassTop: [126, 214, 106],
+      grassBot: [92, 182, 80],
+      trackTop: [245, 218, 176],
+      trackBot: [228, 192, 144],
+      sunX: 0.16, sunY: 0.19, sunColor: [255, 244, 168], sunRadius: 52,
+      shadowLen: -26, lanternGlow: 0.0, starAlpha: 0.0
+    },
+    {
+      // Stage 1: 昼 (真っ青な昼空・高い太陽)
+      skyTop: [24, 148, 244],
+      skyMid: [104, 202, 255],
+      skyBot: [212, 244, 255],
+      grassTop: [94, 202, 78],
+      grassBot: [64, 166, 58],
+      trackTop: [248, 212, 160],
+      trackBot: [228, 182, 126],
+      sunX: 0.48, sunY: 0.13, sunColor: [255, 254, 210], sunRadius: 58,
+      shadowLen: -4, lanternGlow: 0.0, starAlpha: 0.0
+    },
+    {
+      // Stage 2: 夕方 (茜色の夕焼け・大きな赤い夕日)
+      skyTop: [148, 62, 122],
+      skyMid: [248, 114, 64],
+      skyBot: [255, 202, 102],
+      grassTop: [144, 166, 68],
+      grassBot: [106, 128, 50],
+      trackTop: [238, 170, 114],
+      trackBot: [204, 132, 84],
+      sunX: 0.76, sunY: 0.20, sunColor: [255, 118, 58], sunRadius: 68,
+      shadowLen: -48, lanternGlow: 0.72, starAlpha: 0.28
+    },
+    {
+      // Stage 3: 夕暮れに一人残るフィナーレ (深い紫紺のマジックアワー・三日月と一番星)
+      skyTop: [28, 22, 76],
+      skyMid: [112, 46, 118],
+      skyBot: [242, 114, 84],
+      grassTop: [70, 102, 80],
+      grassBot: [46, 74, 58],
+      trackTop: [176, 130, 126],
+      trackBot: [140, 96, 98],
+      sunX: 0.89, sunY: 0.26, sunColor: [255, 88, 76], sunRadius: 64,
+      shadowLen: -70, lanternGlow: 1.0, starAlpha: 1.0
+    }
+  ];
+
+  // Track geometry & Chain/Spacing constants
+  const TRACK_TOP = 294;
+  const TRACK_BOT = 682;
+  const CHAIN_RADIUS = 235;     // Generous chain radius so spaced-out neighbors visibly chain!
+  const MAX_CHAIN_DEPTH = 2;
+
+  let startX = 95;
+  let goalX = 945;
+
+  // World scenery arrays (Quotas: spectators >= 12, decorations >= 15, trees/flags >= 10)
+  let trees = [];          // 8 trees
+  let courseFlags = [];    // 8 course flags (trees + flags = 16 >= 10)
+  let spectators = [];     // 16 spectators (>= 12)
+  let lanterns = [];       // 8 lanterns
+  let balloons = [];       // 6 balloons
+  let flowerPatches = [];  // 8 flower patches
+  let trackCones = [];     // 4 cones
+  let cameras = [];        // 2 press cameras
+  let buntings = [];       // 2 overhead garlands (total decorations = 30 >= 15)
+  let clouds = [];
+  let birds = [];
+  let skyStars = [];
+
+  // Game State — starts IMMEDIATELY in 'PLAYING' with NO start/title screen!
+  // 'PLAYING' | 'FINALE' | 'WIN' | 'FAIL'
+  let gameState = 'PLAYING';
+  let stateTimer = 0;
+  let worldTime = 0;
+
+  // Collections & Stages
+  let finishedCount = 0;
+  let currentStageIndex = 0;
+  let visualStageBlend = 0; // Smoothly lerps 0..3
+  let stageBannerFlash = 0;
+  let pushStarCount = 0;
+  let jarStars = [];
+  let collectedPhotos = []; // Filled sequentially left-to-right (0..9) with big colorful animal portraits!
+  let flyingPhotos = [];
+  let flyingStars = [];
+
+  // Entities & Effects
+  let player = null;
+  let animals = [];
+  let chainArcs = [];
+  let chainRipples = [];
+  let scheduledChains = [];
+  let particles = [];
+  let fireworks = [];
+  let tapeStretchX = 0;
+  let tapeSnapTimer = 0;
+  let cameraFlashAlpha = 0;
+  let idleHintTimer = 0;
+
+  const pointers = new Map();
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const vw = Math.max(window.innerWidth, 320);
+    const vh = Math.max(window.innerHeight, 240);
+    H = 800;
+    W = Math.max(1024, Math.min(1520, Math.round(H * (vw / vh))));
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const prevGoalX = goalX;
+    layoutWorld();
+    // Rescale positions proportionally if resized mid-race
+    if (player && prevGoalX > 200 && Math.abs(prevGoalX - goalX) > 2) {
+      const ratio = (goalX - startX) / (prevGoalX - startX);
+      player.x = startX + (player.x - startX) * ratio;
+      for (const a of animals) {
+        if (!a.finished) {
+          a.x = startX + (a.x - startX) * ratio;
+          a.anchorX = startX + (a.anchorX - startX) * ratio;
+        } else {
+          const col = a.finishOrder % 2;
+          const row = Math.floor(a.finishOrder / 2);
+          a.parkX = Math.min(W - 52, goalX + 78 + col * 82);
+          a.parkY = TRACK_TOP + 48 + row * 68;
+        }
+      }
+    }
+  }
+
+  function layoutWorld() {
+    startX = 92;
+    goalX = Math.round(W * 0.78);
+
+    // 8 Trees along upper park
+    trees = [];
+    for (let i = 0; i < 8; i++) {
+      trees.push({
+        x: 65 + (W - 130) * (i / 7.2) + (i % 2) * 18,
+        y: 202 + (i % 3) * 8,
+        kind: i % 3,
+        scale: 0.88 + (i % 3) * 0.11,
+        phase: i * 1.1
+      });
+    }
+
+    // 8 Waving course flags along top & bottom track borders
+    courseFlags = [];
+    const flagColors = ['#FF595E', '#FFCA3A', '#8AC926', '#1982C4', '#FF924C', '#B5179E', '#06D6A0', '#FF6B8B'];
+    for (let i = 0; i < 8; i++) {
+      const isTop = i < 4;
+      const idx = i % 4;
+      courseFlags.push({
+        x: 155 + (goalX - 220) * (idx / 3.1),
+        y: isTop ? TRACK_TOP - 8 : TRACK_BOT + 12,
+        color: flagColors[i],
+        phase: i * 0.8
+      });
+    }
+
+    // 16 Spectators (8 upper fence, 8 lower rail)
+    spectators = [];
+    const shirtPalette = ['#FF595E', '#FFCA3A', '#8AC926', '#1982C4', '#9B5DE5', '#F15BB5', '#00BBF9', '#FB5607'];
+    const skinPalette = ['#FFE0BD', '#FFCD94', '#F1C27D', '#E0AC69'];
+    for (let i = 0; i < 16; i++) {
+      const isTop = i < 8;
+      const idx = i % 8;
+      spectators.push({
+        x: 92 + (goalX - 110) * (idx / 7.2) + (isTop ? 0 : 22),
+        y: isTop ? 258 : 750,
+        isTop,
+        shirt: shirtPalette[i % shirtPalette.length],
+        hat: shirtPalette[(i + 3) % shirtPalette.length],
+        skin: skinPalette[i % skinPalette.length],
+        hasEars: i % 3 === 0,
+        flagColor: shirtPalette[(i + 5) % shirtPalette.length],
+        phase: i * 0.95,
+        cheerBoost: 0
+      });
+    }
+
+    // 8 Paper Lanterns
+    lanterns = [];
+    for (let i = 0; i < 8; i++) {
+      const isTop = i < 4;
+      const idx = i % 4;
+      lanterns.push({
+        x: 225 + (goalX - 235) * (idx / 3.0),
+        y: isTop ? 232 : 716,
+        color: i % 2 === 0 ? '#FF6B6B' : '#FFD166',
+        phase: i * 1.3
+      });
+    }
+
+    // 6 Floating Balloons
+    balloons = [];
+    const balColors = ['#FF595E', '#FFCA3A', '#4CC9F0', '#F15BB5', '#8AC926', '#9B5DE5'];
+    for (let i = 0; i < 6; i++) {
+      const isTop = i < 3;
+      const idx = i % 3;
+      balloons.push({
+        x: 138 + (goalX - 155) * ((idx + 0.35) / 2.8),
+        y: isTop ? 204 : 702,
+        color: balColors[i],
+        phase: i * 1.5
+      });
+    }
+
+    // 8 Wildflower Patches
+    flowerPatches = [];
+    for (let i = 0; i < 8; i++) {
+      const isTop = i < 4;
+      const idx = i % 4;
+      flowerPatches.push({
+        x: 118 + (W - 215) * (idx / 3.3) + (isTop ? 18 : 48),
+        y: isTop ? 280 : 698,
+        hue: i * 45
+      });
+    }
+
+    // 4 Track Cones
+    trackCones = [
+      { x: startX + 34, y: TRACK_TOP + 12 },
+      { x: startX + 34, y: TRACK_BOT - 10 },
+      { x: goalX - 130, y: TRACK_TOP + 12 },
+      { x: goalX - 130, y: TRACK_BOT - 10 }
+    ];
+
+    // 2 Press Camera Tripods past finish line
+    cameras = [
+      { x: goalX + 38, y: TRACK_TOP + 26 },
+      { x: goalX + 38, y: TRACK_BOT - 22 }
+    ];
+
+    // 2 Overhead Festive Bunting Garlands
+    buntings = [
+      { x1: 60, y1: 122, x2: W * 0.5, y2: 130, sag: 28, count: 10 },
+      { x1: W * 0.5, y1: 130, x2: W - 60, y2: 120, sag: 28, count: 10 }
+    ];
+
+    if (clouds.length === 0) {
+      for (let i = 0; i < 6; i++) {
+        clouds.push({
+          x: (W / 6) * i + 50,
+          y: 106 + (i % 3) * 24,
+          scale: 0.72 + (i % 3) * 0.2,
+          speed: 11 + (i % 3) * 5
+        });
+      }
+      for (let i = 0; i < 4; i++) {
+        birds.push({
+          x: 200 + i * 32,
+          y: 136 + (i % 2) * 14,
+          phase: i * 0.9
+        });
+      }
+      for (let i = 0; i < 36; i++) {
+        skyStars.push({
+          rx: (i * 0.137 + 0.05) % 0.96 + 0.02,
+          y: 96 + ((i * 39) % 108),
+          r: 1.6 + (i % 3) * 0.95,
+          phase: i * 0.7
+        });
+      }
+    }
+  }
+
+  // =========================================================
+  // Immediate Race Initialization (No Start Screen!)
+  // Animals start spread evenly across the ENTIRE course (left to right)
+  // =========================================================
+  function initRace() {
+    finishedCount = 0;
+    currentStageIndex = 0;
+    visualStageBlend = 0;
+    stageBannerFlash = 0;
+    pushStarCount = 0;
+    jarStars = [];
+    collectedPhotos = [];
+    flyingPhotos = [];
+    flyingStars = [];
+    chainArcs = [];
+    chainRipples = [];
+    scheduledChains = [];
+    particles = [];
+    fireworks = [];
+    tapeStretchX = 0;
+    tapeSnapTimer = 0;
+    cameraFlashAlpha = 0;
+    idleHintTimer = 0;
+    stateTimer = 0;
+    pointers.clear();
+
+    const courseSpan = goalX - startX;
+
+    // Player starts mid-course so there is room both to pull back left and dodge animals around them!
+    player = {
+      x: startX + courseSpan * 0.56,
+      y: (TRACK_TOP + TRACK_BOT) * 0.5,
+      vx: 0,
+      vy: 0,
+      wheelAngle: 0,
+      pedalAngle: 0,
+      pullingTimer: 0,
+      bumpFlash: 0,
+      wheelie: 0,
+      finished: false
+    };
+
+    // Spread the 10 animals across the ENTIRE course from left (12%) to right (84%)
+    // Permute vertical lanes so neighbors in X are staggered nicely across Y (great for visible diagonal chain arcs!)
+    const laneOrder = [1, 6, 3, 8, 0, 5, 9, 2, 7, 4];
+
+    animals = ANIMAL_SPECIES.map((sp, idx) => {
+      const laneIdx = laneOrder[idx];
+      const laneRatio = (laneIdx + 0.5) / ANIMAL_SPECIES.length;
+      const laneY = TRACK_TOP + 34 + laneRatio * (TRACK_BOT - TRACK_TOP - 68);
+
+      // Even horizontal slots across the whole course (no clumping on the right!)
+      const slotFrac = 0.11 + (idx / (ANIMAL_SPECIES.length - 1)) * 0.72;
+      const initX = startX + courseSpan * slotFrac;
+
+      return {
+        idx,
+        species: sp,
+        x: initX,
+        anchorX: initX,        // Each animal maintains a spaced slow-race position that steadily advances
+        y: laneY,
+        baseY: laneY,
+        vx: 14,
+        boostVx: 0,
+        chainGlow: 0,
+        wheelAngle: Math.random() * 6,
+        pedalAngle: Math.random() * 6,
+        wobblePhase: idx * 0.9 + Math.random(),
+        hesitatePhase: idx * 1.15,
+        impatience: 0.85 + (idx % 4) * 0.1,
+        startledTimer: 0,
+        finished: false,
+        finishOrder: -1,
+        parkX: 0,
+        parkY: 0,
+        cheerPhase: idx * 0.7
+      };
+    });
+
+    gameState = 'PLAYING';
+    sfx.playStartWhistle();
+  }
+
+  // =========================================================
+  // Explicit Accumulation & Chain Mechanics
+  // (1匹押すと近くの動物も連鎖で少し進み、ゴール蓄積で残り動物が焦って速くなる)
+  // =========================================================
+  function getAccumulatedUrgency() {
+    // Reaches brisk excitement quickly in a short play session (1.0x -> ~2.9x)
+    return 1.0 + finishedCount * 0.21;
+  }
+
+  function addPushStar(fromX, fromY, bonus = false) {
+    flyingStars.push({
+      x: fromX,
+      y: fromY,
+      sx: fromX,
+      sy: fromY,
+      tx: 76,
+      ty: 50,
+      t: 0,
+      scale: bonus ? 1.25 : 1.0
+    });
+  }
+
+  // Tap push + visible Chain Reaction to nearby spaced-out animals!
+  function triggerAnimalPush(animal, chainDepth = 0, sourceAnimal = null) {
+    if (!animal || animal.finished) return;
+
+    // Direct tap gives a big surge (~220px forward); chained neighbors visibly hop forward (~115px / ~80px)!
+    const forwardAdvance = chainDepth === 0 ? 195 : (chainDepth === 1 ? 115 : 80);
+    const impulseVx = chainDepth === 0 ? 340 : (chainDepth === 1 ? 225 : 165);
+
+    animal.anchorX = Math.min(goalX + 45, animal.anchorX + forwardAdvance);
+    animal.boostVx = Math.max(animal.boostVx + impulseVx * 0.65, impulseVx);
+    animal.startledTimer = chainDepth === 0 ? 0.85 : 0.7;
+    animal.chainGlow = chainDepth > 0 ? 0.85 : 0.45;
+
+    sfx.playPush(chainDepth);
+    if (chainDepth === 0) sfx.playBell();
+
+    // Expanding ground ripple showing chain reach
+    chainRipples.push({
+      x: animal.x,
+      y: animal.y,
+      r: 20,
+      maxR: chainDepth === 0 ? CHAIN_RADIUS * 0.92 : CHAIN_RADIUS * 0.65,
+      alpha: 0.92,
+      color: chainDepth === 0 ? '#FFE066' : '#4CC9F0'
+    });
+
+    // Bright connecting arc + traveling spark between source and chained neighbor!
+    if (sourceAnimal) {
+      chainArcs.push({
+        ax: sourceAnimal.x,
+        ay: sourceAnimal.y - 22,
+        aRef: sourceAnimal,
+        bRef: animal,
+        life: 0.62,
+        maxLife: 0.62,
+        depth: chainDepth
+      });
+    }
+
+    // Collect Push Stars (溜まるもの 2: 押し出した回数の星)
+    addPushStar(animal.x, animal.y - 42, chainDepth > 0);
+    if (chainDepth > 0) {
+      addPushStar(animal.x + 14, animal.y - 56, true);
+    }
+
+    // Cheerful puff particles behind wheels
+    for (let i = 0; i < 8; i++) {
+      particles.push({
+        x: animal.x - 24,
+        y: animal.y + (Math.random() - 0.5) * 24,
+        vx: -65 - Math.random() * 85,
+        vy: (Math.random() - 0.5) * 65,
+        r: 6 + Math.random() * 6,
+        life: 0.45,
+        maxLife: 0.45,
+        color: chainDepth === 0 ? '#FFF3B0' : '#90E0EF'
+      });
+    }
+
+    // Chain to nearby animals (sorted by distance so the closest neighbors visibly jump forward in rhythm!)
+    if (chainDepth < MAX_CHAIN_DEPTH) {
+      const radius = chainDepth === 0 ? CHAIN_RADIUS : CHAIN_RADIUS * 0.82;
+      const candidates = [];
+      for (const other of animals) {
+        if (other === animal || other === sourceAnimal || other.finished) continue;
+        if (other.startledTimer > 0.45) continue;
+        const dist = Math.hypot(other.x - animal.x, other.y - animal.y);
+        if (dist <= radius) {
+          candidates.push({ other, dist });
+        }
+      }
+      candidates.sort((a, b) => a.dist - b.dist);
+      const maxTargets = chainDepth === 0 ? 3 : 2;
+      for (let i = 0; i < Math.min(maxTargets, candidates.length); i++) {
+        scheduledChains.push({
+          delay: 0.11 * (i + 1), // Staggered timing makes the chain wave super easy for a 5yo to see!
+          target: candidates[i].other,
+          source: animal,
+          depth: chainDepth + 1
+        });
+      }
+    }
+  }
+
+  // Handle an animal crossing the goal tape -> Fills the NEXT slot in the bright Photo Collection Strip!
+  function onAnimalCrossFinish(animal) {
+    if (animal.finished) return;
+    animal.finished = true;
+    const orderIdx = finishedCount;
+    animal.finishOrder = orderIdx;
+    finishedCount++;
+
+    // Park neatly on the green Victory Lawn past the goal line
+    const col = orderIdx % 2;
+    const row = Math.floor(orderIdx / 2);
+    animal.parkX = Math.min(W - 52, goalX + 78 + col * 82);
+    animal.parkY = TRACK_TOP + 48 + row * 68;
+
+    tapeStretchX = 34;
+    tapeSnapTimer = 0.34;
+    cameraFlashAlpha = 0.72;
+    sfx.playShutter();
+
+    for (const sp of spectators) sp.cheerBoost = 1.0;
+
+    // Confetti burst at goal tape
+    const confColors = ['#FF595E', '#FFCA3A', '#8AC926', '#4CC9F0', '#F15BB5'];
+    for (let i = 0; i < 18; i++) {
+      particles.push({
+        x: goalX + 8,
+        y: animal.y + (Math.random() - 0.5) * 34,
+        vx: 45 + Math.random() * 135,
+        vy: -110 + Math.random() * 175,
+        r: 5 + Math.random() * 4,
+        life: 0.8,
+        maxLife: 0.8,
+        color: confColors[i % confColors.length],
+        square: true
+      });
+    }
+
+    // Fly a big, bright colorful portrait directly into the next sequential left-to-right slot (orderIdx)!
+    const slotRect = getPhotoSlotRect(orderIdx);
+    flyingPhotos.push({
+      slotOrderIdx: orderIdx,
+      species: animal.species,
+      sx: goalX + 22,
+      sy: animal.y - 18,
+      tx: slotRect.cx,
+      ty: slotRect.cy,
+      t: 0
+    });
+
+    // Advance Time Stage smoothly & briskly so Morning -> Noon -> Sunset -> Twilight Finale is reached in short play!
+    // 0..2 finished: Stage 0 (朝)
+    // 3..5 finished: Stage 1 (昼)
+    // 6..8 finished: Stage 2 (夕方)
+    // 9..10 finished: Stage 3 (夕暮れフィナーレ)
+    let newStage = 0;
+    if (finishedCount >= 9) newStage = 3;
+    else if (finishedCount >= 6) newStage = 2;
+    else if (finishedCount >= 3) newStage = 1;
+    else newStage = 0;
+
+    if (newStage > currentStageIndex) {
+      currentStageIndex = newStage;
+      stageBannerFlash = 1.0;
+      sfx.playStageAdvance(currentStageIndex);
+    }
+
+    // When all 10 animals have crossed -> Player is ALONE in the Twilight Finale!
+    if (finishedCount >= ANIMAL_SPECIES.length && gameState === 'PLAYING') {
+      currentStageIndex = 3;
+      gameState = 'FINALE';
+      stateTimer = 0;
+    }
+  }
+
+  // Top Photo Album Strip layout (Bright cream album bar with 10 large sequential frames)
+  function getPhotoBoardBounds() {
+    const left = 166;
+    const right = W - 188;
+    return { x: left, y: 10, w: right - left, h: 80 };
+  }
+
+  function getPhotoSlotRect(orderIdx) {
+    const b = getPhotoBoardBounds();
+    const padX = 12;
+    const count = ANIMAL_SPECIES.length;
+    const step = (b.w - padX * 2) / count;
+    const cardW = Math.min(72, step - 6);
+    const cardH = 66;
+    return {
+      cx: b.x + padX + step * (orderIdx + 0.5),
+      cy: b.y + b.h * 0.5,
+      w: cardW,
+      h: cardH
+    };
+  }
+
+  // =========================================================
+  // Pointer Input (Instant Tap & Drag for 5-Year-Olds on iPad)
+  // =========================================================
+  function getCanvasPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * W,
+      y: ((e.clientY - rect.top) / rect.height) * H
+    };
+  }
+
+  function hitSoundButton(p) {
+    return Math.hypot(p.x - (W - 36), p.y - 50) <= 28;
+  }
+
+  function hitQuickRestart(p) {
+    return gameState === 'PLAYING' && Math.hypot(p.x - (W - 92), p.y - 50) <= 26;
+  }
+
+  function hitBigReplayButton(p) {
+    return Math.abs(p.x - W * 0.5) <= 135 && Math.abs(p.y - H * 0.77) <= 62;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    sfx.unlock();
+    const p = getCanvasPos(e);
+
+    if (hitSoundButton(p)) {
+      sfx.muted = !sfx.muted;
+      if (!sfx.muted) sfx.playBell();
+      return;
+    }
+
+    if (hitQuickRestart(p)) {
+      initRace();
+      return;
+    }
+
+    if (gameState === 'WIN' || gameState === 'FAIL') {
+      if (stateTimer > 0.8 && hitBigReplayButton(p)) {
+        initRace();
+        return;
+      }
+      spawnFirework(p.x, Math.min(p.y, H * 0.55));
+      return;
+    }
+
+    if (gameState === 'FINALE') {
+      spawnFirework(p.x, Math.min(p.y, 260));
+      return;
+    }
+
+    // PLAYING state:
+    idleHintTimer = 0;
+
+    // Check distances to player & nearest unfinished animal so overlapping touches feel intuitive
+    const distPlayer = Math.hypot(p.x - player.x, p.y - (player.y - 16));
+
+    let bestAnimal = null;
+    let bestAnimalDist = 86;
+    for (const a of animals) {
+      if (a.finished) continue;
+      const d = Math.hypot(p.x - a.x, p.y - (a.y - 16));
+      if (d < bestAnimalDist) {
+        bestAnimalDist = d;
+        bestAnimal = a;
+      }
+    }
+
+    // If finger clearly tapped an animal (and closer to that animal than to player), push it!
+    if (bestAnimal && (distPlayer > 68 || bestAnimalDist < distPlayer * 0.8)) {
+      triggerAnimalPush(bestAnimal, 0, null);
+      pointers.set(e.pointerId, {
+        mode: 'swipe_watch',
+        startX: p.x,
+        lastX: p.x,
+        lastY: p.y
+      });
+      return;
+    }
+
+    // Grabbing the player directly (generous 88px radius) to drag backward!
+    if (distPlayer <= 88) {
+      pointers.set(e.pointerId, {
+        mode: 'drag_player',
+        lastX: p.x,
+        lastY: p.y,
+        offsetX: player.x - p.x,
+        offsetY: player.y - p.y
+      });
+      player.pullingTimer = 0.35;
+      sfx.playBrake();
+      spawnBrakeDust(player.x, player.y);
+      return;
+    }
+
+    // Tapped empty track: if left of player, hop back slightly & allow dragging player leftward from anywhere!
+    if (p.x < player.x - 25 && p.y > TRACK_TOP - 40 && p.y < TRACK_BOT + 40) {
+      player.x = Math.max(startX + 28, player.x - 42);
+      player.pullingTimer = 0.35;
+      sfx.playBrake();
+      spawnBrakeDust(player.x, player.y);
+    }
+
+    pointers.set(e.pointerId, {
+      mode: 'drag_relative',
+      lastX: p.x,
+      lastY: p.y
+    });
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    e.preventDefault();
+    const ptr = pointers.get(e.pointerId);
+    if (!ptr || gameState !== 'PLAYING') return;
+
+    const p = getCanvasPos(e);
+    const dx = p.x - ptr.lastX;
+    const dy = p.y - ptr.lastY;
+
+    if (ptr.mode === 'swipe_watch') {
+      if (p.x - ptr.startX < -30) {
+        ptr.mode = 'drag_relative';
+      }
+    }
+
+    if (ptr.mode === 'drag_player') {
+      idleHintTimer = 0;
+      const desiredX = p.x + ptr.offsetX;
+      // Only pull backward (left) or hold steady so a slip right never causes an accidental loss!
+      if (desiredX < player.x + 2) {
+        if (player.x - desiredX > 2) {
+          player.pullingTimer = 0.3;
+          if (Math.random() < 0.35) spawnBrakeDust(player.x, player.y);
+        }
+        player.x = Math.max(startX + 28, Math.min(player.x, desiredX));
+        player.vx = Math.min(0, dx * 8);
+      }
+      const desiredY = p.y + ptr.offsetY;
+      player.y = Math.max(TRACK_TOP + 34, Math.min(TRACK_BOT - 28, player.y + (desiredY - player.y) * 0.45));
+    } else if (ptr.mode === 'drag_relative') {
+      idleHintTimer = 0;
+      if (dx < -0.5) {
+        player.x = Math.max(startX + 28, player.x + dx * 1.18);
+        player.vx = Math.min(0, dx * 10);
+        player.pullingTimer = 0.3;
+        if (Math.random() < 0.3) spawnBrakeDust(player.x, player.y);
+      }
+      if (Math.abs(dy) > 0.5) {
+        player.y = Math.max(TRACK_TOP + 34, Math.min(TRACK_BOT - 28, player.y + dy * 0.65));
+      }
+    }
+
+    ptr.lastX = p.x;
+    ptr.lastY = p.y;
+  }, { passive: false });
+
+  function endPointer(e) {
+    pointers.delete(e.pointerId);
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+
+  function spawnBrakeDust(x, y) {
+    particles.push({
+      x: x + 16,
+      y: y + 18,
+      vx: 35 + Math.random() * 45,
+      vy: -12 - Math.random() * 25,
+      r: 5 + Math.random() * 5,
+      life: 0.35,
+      maxLife: 0.35,
+      color: 'rgba(255,250,235,0.85)'
+    });
+  }
+
+  function spawnFirework(x, y) {
+    sfx.playFirework();
+    const palette = ['#FF595E', '#FFCA3A', '#8AC926', '#4CC9F0', '#F15BB5', '#FFD166'];
+    const baseCol = palette[Math.floor(Math.random() * palette.length)];
+    for (let i = 0; i < 24; i++) {
+      const ang = (Math.PI * 2 * i) / 24 + Math.random() * 0.15;
+      const spd = 70 + Math.random() * 130;
+      fireworks.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        r: 4 + Math.random() * 3.5,
+        life: 0.95,
+        maxLife: 0.95,
+        color: i % 2 === 0 ? baseCol : '#FFF8D6'
+      });
+    }
+  }
+
+  // =========================================================
+  // Main Update Loop (Always alive & shifting even if untouched 30+s!)
+  // =========================================================
+  function update(dt) {
+    worldTime += dt;
+    stateTimer += dt;
+
+    // Clouds & Birds always glide across the sky
+    for (const c of clouds) {
+      c.x += c.speed * dt;
+      if (c.x > W + 120) c.x = -120;
+    }
+    for (const b of birds) {
+      b.x += 34 * dt;
+      b.y += Math.sin(worldTime * 3 + b.phase) * 8 * dt;
+      if (b.x > W + 80) b.x = -80;
+    }
+
+    // Smoothly blend visual time stage (0 -> 1 -> 2 -> 3)
+    // Driven by animal finish progress AND gentle time progression so even short/idle sessions feel the sun move!
+    const finishBlend = Math.min(3, (finishedCount / (ANIMAL_SPECIES.length - 0.5)) * 3);
+    const targetStageFloat = (gameState === 'FINALE' || gameState === 'WIN')
+      ? 3.0
+      : Math.max(currentStageIndex, finishBlend);
+    visualStageBlend += (targetStageFloat - visualStageBlend) * Math.min(1, dt * 2.2);
+
+    if (stageBannerFlash > 0) stageBannerFlash = Math.max(0, stageBannerFlash - dt * 1.4);
+
+    // Decay spectator cheer boost, camera flash & goal tape stretch
+    for (const sp of spectators) {
+      sp.cheerBoost = Math.max(0, sp.cheerBoost - dt * 1.3);
+    }
+    cameraFlashAlpha = Math.max(0, cameraFlashAlpha - dt * 2.5);
+    if (tapeSnapTimer > 0) {
+      tapeSnapTimer -= dt;
+      tapeStretchX *= 0.85;
+    } else {
+      tapeStretchX += (0 - tapeStretchX) * Math.min(1, dt * 10);
+    }
+
+    // Execute staggered chain-reaction hops
+    for (let i = scheduledChains.length - 1; i >= 0; i--) {
+      const sc = scheduledChains[i];
+      sc.delay -= dt;
+      if (sc.delay <= 0) {
+        scheduledChains.splice(i, 1);
+        if (gameState === 'PLAYING' && !sc.target.finished) {
+          triggerAnimalPush(sc.target, sc.depth, sc.source);
+        }
+      }
+    }
+
+    // Flying Push Stars -> Star Jar
+    for (let i = flyingStars.length - 1; i >= 0; i--) {
+      const st = flyingStars[i];
+      st.t += dt * 2.0;
+      if (st.t >= 1) {
+        flyingStars.splice(i, 1);
+        pushStarCount++;
+        sfx.playStar();
+        if (jarStars.length < 28) {
+          const idx = jarStars.length;
+          jarStars.push({
+            ox: -28 + (idx % 5) * 14 + (Math.random() - 0.5) * 4,
+            oy: 20 - Math.floor(idx / 5) * 8.5,
+            rot: Math.random() * Math.PI
+          });
+        }
+      } else {
+        const u = st.t;
+        const arc = Math.sin(u * Math.PI) * -90;
+        st.x = st.sx + (st.tx - st.sx) * u;
+        st.y = st.sy + (st.ty - st.sy) * u + arc;
+      }
+    }
+
+    // Flying Colorful Animal Photos -> Sequential Top Photo Strip!
+    for (let i = flyingPhotos.length - 1; i >= 0; i--) {
+      const fp = flyingPhotos[i];
+      fp.t += dt * 1.75;
+      if (fp.t >= 1) {
+        flyingPhotos.splice(i, 1);
+        collectedPhotos[fp.slotOrderIdx] = {
+          species: fp.species,
+          popAnim: 1.0
+        };
+      }
+    }
+    for (const cp of collectedPhotos) {
+      if (cp && cp.popAnim > 0) cp.popAnim = Math.max(0, cp.popAnim - dt * 2.6);
+    }
+
+    // Update ripples, chain arcs, particles, fireworks
+    for (let i = chainRipples.length - 1; i >= 0; i--) {
+      const rp = chainRipples[i];
+      rp.r += (rp.maxR - rp.r) * dt * 8;
+      rp.alpha -= dt * 1.7;
+      if (rp.alpha <= 0) chainRipples.splice(i, 1);
+    }
+    for (let i = chainArcs.length - 1; i >= 0; i--) {
+      chainArcs[i].life -= dt;
+      if (chainArcs[i].life <= 0) chainArcs.splice(i, 1);
+    }
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const pt = particles[i];
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vy += 160 * dt;
+      pt.life -= dt;
+      if (pt.life <= 0) particles.splice(i, 1);
+    }
+    for (let i = fireworks.length - 1; i >= 0; i--) {
+      const fw = fireworks[i];
+      fw.x += fw.vx * dt;
+      fw.y += fw.vy * dt;
+      fw.vy += 110 * dt;
+      fw.vx *= 0.98;
+      fw.life -= dt;
+      if (fw.life <= 0) fireworks.splice(i, 1);
+    }
+
+    if (gameState === 'PLAYING') {
+      updatePlaying(dt);
+    } else if (gameState === 'FINALE') {
+      updateFinale(dt);
+    } else if (gameState === 'WIN') {
+      updateWin(dt);
+    } else if (gameState === 'FAIL') {
+      updateFail(dt);
+    }
+  }
+
+  function updatePlaying(dt) {
+    idleHintTimer += dt;
+    const urgency = getAccumulatedUrgency();
+
+    // 1. Keep unfinished animals nicely SPACED across the course (no clumping on the right!)
+    // Sort active animals by X and apply gentle horizontal spacing pressure so the peloton stays spread out
+    const activeAnimals = animals.filter(a => !a.finished).sort((a, b) => a.x - b.x);
+    const minHorizGap = Math.min(82, (goalX - startX - 90) / Math.max(2, activeAnimals.length + 1));
+
+    for (let i = 0; i < activeAnimals.length - 1; i++) {
+      const backA = activeAnimals[i];
+      const frontA = activeAnimals[i + 1];
+      const gap = frontA.anchorX - backA.anchorX;
+      if (gap < minHorizGap) {
+        const adjust = (minHorizGap - gap) * 1.8 * dt;
+        // Front nudges slightly ahead while back holds back so they don't pile up in a single vertical column!
+        frontA.anchorX += adjust * 0.55;
+        backA.anchorX = Math.max(startX + 35, backA.anchorX - adjust * 0.45);
+      }
+    }
+
+    // Update each animal runner
+    for (const a of animals) {
+      if (a.finished) {
+        a.x += (a.parkX - a.x) * Math.min(1, dt * 3.8);
+        a.y += (a.parkY - a.y) * Math.min(1, dt * 3.8);
+        a.wheelAngle += dt * 1.2;
+        continue;
+      }
+
+      if (a.startledTimer > 0) a.startledTimer = Math.max(0, a.startledTimer - dt);
+      if (a.chainGlow > 0) a.chainGlow = Math.max(0, a.chainGlow - dt * 1.4);
+
+      // Steady forward progress across the whole course, accelerating with accumulated finishes (蓄積)!
+      // Even without user taps, animals trickle across one-by-one over ~35s so the world continually evolves.
+      const baseDrift = (13.5 + a.impatience * 4.5) * urgency;
+      const pedalOsc = Math.sin(worldTime * (1.8 + a.impatience * 0.4) + a.hesitatePhase) * 11;
+      a.anchorX += (baseDrift + pedalOsc * 0.35) * dt;
+
+      // Smoothly pull actual X toward spaced anchorX + any tap/chain boost impulse
+      const pullToAnchor = (a.anchorX - a.x) * 3.4;
+      a.vx += (pullToAnchor + pedalOsc - a.vx) * Math.min(1, dt * 5);
+      a.boostVx *= Math.pow(0.12, dt);
+
+      const moveX = (a.vx + a.boostVx) * dt;
+      a.x = Math.max(startX + 24, a.x + moveX);
+      if (a.x > a.anchorX) {
+        a.anchorX = a.x;
+      }
+
+      // Gentle vertical lane breathing + clean neighbor separation
+      let pushY = (a.baseY - a.y) * 2.2 + Math.sin(worldTime * 2.1 + a.wobblePhase) * 12;
+      for (const other of animals) {
+        if (other === a || other.finished) continue;
+        const dx = a.x - other.x;
+        const dy = a.y - other.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 52 && d > 0.1) {
+          pushY += (dy / d) * 65;
+        }
+      }
+      a.y = Math.max(TRACK_TOP + 30, Math.min(TRACK_BOT - 26, a.y + pushY * dt));
+
+      a.wheelAngle += moveX * 0.055;
+      a.pedalAngle += moveX * 0.05;
+
+      // Sweat droplets when remaining animals get frantic from accumulated finishes!
+      if (finishedCount >= 4 && Math.random() < dt * (1.1 + finishedCount * 0.3)) {
+        particles.push({
+          x: a.x - 16,
+          y: a.y - 38,
+          vx: -25 - Math.random() * 25,
+          vy: -35 - Math.random() * 20,
+          r: 3.5,
+          life: 0.35,
+          maxLife: 0.35,
+          color: '#72EFDD'
+        });
+      }
+
+      // Cross finish tape!
+      if (a.x + 22 >= goalX) {
+        onAnimalCrossFinish(a);
+      }
+    }
+
+    if (gameState !== 'PLAYING') return;
+
+    // 2. Update Player Bicycle
+    if (player.pullingTimer > 0) player.pullingTimer = Math.max(0, player.pullingTimer - dt);
+    if (player.bumpFlash > 0) player.bumpFlash = Math.max(0, player.bumpFlash - dt);
+
+    const isBeingDragged = Array.from(pointers.values()).some(
+      pt => pt.mode === 'drag_player' || pt.mode === 'drag_relative'
+    );
+
+    if (!isBeingDragged) {
+      // Player creeps forward toward the goal tape (requiring active pull-back dragging!),
+      // while remaining slightly slower than the urgent animal pack so 30s+ idle play shows rich world changes
+      let forwardCreep = 13.5 + finishedCount * 2.1;
+      if (player.x > goalX - 125) {
+        // Teeter-totter slow-balance wobble right in front of the finish ribbon!
+        forwardCreep = 8.5 + finishedCount * 2.0 + Math.sin(worldTime * 5.4) * 8;
+      }
+      player.vx += (forwardCreep - player.vx) * Math.min(1, dt * 4);
+      const stepX = player.vx * dt;
+      player.x += stepX;
+      player.wheelAngle += stepX * 0.055;
+      player.pedalAngle += stepX * 0.05;
+    } else {
+      player.wheelAngle -= dt * 7.5;
+      player.pedalAngle -= dt * 7.0;
+    }
+
+    // Animals coming from behind gently nudge the player forward (fun reason to tap-push them ahead or dodge!)
+    for (const a of animals) {
+      if (a.finished) continue;
+      const dx = player.x - a.x;
+      const dy = player.y - a.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 46 && dx > -10) {
+        player.x += (16 + urgency * 8) * dt;
+        player.bumpFlash = 0.25;
+      }
+    }
+
+    // Check accidental early finish by player!
+    if (player.x + 22 >= goalX && finishedCount < ANIMAL_SPECIES.length) {
+      triggerEarlyFinishFail();
+    }
+  }
+
+  function triggerEarlyFinishFail() {
+    gameState = 'FAIL';
+    stateTimer = 0;
+    tapeStretchX = 36;
+    tapeSnapTimer = 0.4;
+    cameraFlashAlpha = 0.85;
+    sfx.playEarlyFailGag();
+
+    const cols = ['#FF595E', '#FFCA3A', '#8AC926', '#4CC9F0', '#F15BB5'];
+    for (let i = 0; i < 45; i++) {
+      particles.push({
+        x: player.x + (Math.random() - 0.5) * 60,
+        y: player.y - 40 + (Math.random() - 0.5) * 40,
+        vx: (Math.random() - 0.5) * 220,
+        vy: -180 + Math.random() * 140,
+        r: 6 + Math.random() * 5,
+        life: 1.5,
+        maxLife: 1.5,
+        color: cols[i % cols.length],
+        square: true
+      });
+    }
+  }
+
+  // Stage 4 Finale: Player stands alone in deep golden-purple twilight, then pops a victory wheelie across!
+  function updateFinale(dt) {
+    for (const a of animals) {
+      a.x += (a.parkX - a.x) * Math.min(1, dt * 4);
+      a.y += (a.parkY - a.y) * Math.min(1, dt * 4);
+    }
+
+    player.y += ((TRACK_TOP + TRACK_BOT) * 0.5 - player.y) * Math.min(1, dt * 2.6);
+    player.wheelie = Math.min(1, player.wheelie + dt * 1.5);
+
+    // Brief dramatic pause savoring being the last rider left in twilight, then triumphant roll across!
+    if (stateTimer > 0.85) {
+      const dist = (goalX + 45) - player.x;
+      const spd = Math.max(115, dist * 2.1);
+      player.x += spd * dt;
+      player.wheelAngle += spd * dt * 0.055;
+      player.pedalAngle += spd * dt * 0.05;
+    }
+
+    if (Math.random() < dt * 20) {
+      particles.push({
+        x: player.x - 24,
+        y: player.y + (Math.random() - 0.5) * 20,
+        vx: -40 - Math.random() * 40,
+        vy: -20 - Math.random() * 30,
+        r: 4 + Math.random() * 4,
+        life: 0.6,
+        maxLife: 0.6,
+        color: '#FFE066'
+      });
+    }
+
+    if (player.x + 18 >= goalX) {
+      gameState = 'WIN';
+      stateTimer = 0;
+      tapeStretchX = 38;
+      tapeSnapTimer = 0.45;
+      cameraFlashAlpha = 0.9;
+      sfx.playGrandVictoryFanfare();
+      spawnFirework(W * 0.3, 155);
+      spawnFirework(W * 0.7, 145);
+      for (const sp of spectators) sp.cheerBoost = 1.5;
+    }
+  }
+
+  function updateWin(dt) {
+    for (const a of animals) {
+      a.x += (a.parkX - a.x) * Math.min(1, dt * 3);
+      a.y += (a.parkY - a.y) * Math.min(1, dt * 3);
+    }
+    player.x += ((goalX + 26) - player.x) * Math.min(1, dt * 3);
+    player.wheelie = 0.65 + Math.sin(worldTime * 4) * 0.15;
+
+    if (Math.random() < dt * 2.4) {
+      spawnFirework(140 + Math.random() * (W - 280), 110 + Math.random() * 140);
+    }
+  }
+
+  function updateFail(dt) {
+    for (const a of animals) {
+      if (a.finished) {
+        a.x += (a.parkX - a.x) * Math.min(1, dt * 3);
+        a.y += (a.parkY - a.y) * Math.min(1, dt * 3);
+      } else {
+        a.y = a.baseY + Math.sin(worldTime * 3 + a.wobblePhase) * 4;
+      }
+    }
+    player.x += ((goalX + 34) - player.x) * Math.min(1, dt * 3.5);
+  }
+
+  // =========================================================
+  // Rendering Helpers
+  // =========================================================
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function lerpRGB(c1, c2, t) {
+    return `rgb(${Math.round(lerp(c1[0], c2[0], t))},${Math.round(lerp(c1[1], c2[1], t))},${Math.round(lerp(c1[2], c2[2], t))})`;
+  }
+
+  function getBlendedStageProps() {
+    const clamped = Math.max(0, Math.min(2.999, visualStageBlend));
+    const idx = Math.floor(clamped);
+    const t = clamped - idx;
+    const A = TIME_STAGES[idx];
+    const B = TIME_STAGES[idx + 1];
+    return {
+      skyTop: lerpRGB(A.skyTop, B.skyTop, t),
+      skyMid: lerpRGB(A.skyMid, B.skyMid, t),
+      skyBot: lerpRGB(A.skyBot, B.skyBot, t),
+      grassTop: lerpRGB(A.grassTop, B.grassTop, t),
+      grassBot: lerpRGB(A.grassBot, B.grassBot, t),
+      trackTop: lerpRGB(A.trackTop, B.trackTop, t),
+      trackBot: lerpRGB(A.trackBot, B.trackBot, t),
+      sunX: lerp(A.sunX, B.sunX, t) * W,
+      sunY: lerp(A.sunY, B.sunY, t) * H,
+      sunRadius: lerp(A.sunRadius, B.sunRadius, t),
+      sunColor: lerpRGB(A.sunColor, B.sunColor, t),
+      shadowLen: lerp(A.shadowLen, B.shadowLen, t),
+      lanternGlow: lerp(A.lanternGlow, B.lanternGlow, t),
+      starAlpha: lerp(A.starAlpha, B.starAlpha, t)
+    };
+  }
+
+  function roundRect(x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function drawStarShape(cx, cy, spikes, outerR, innerR, rot = 0) {
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = rot + (i * Math.PI) / spikes - Math.PI / 2;
+      const x = cx + Math.cos(a) * r;
+      const y = cy + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  }
+
+  // =========================================================
+  // Main Render
+  // =========================================================
+  function render() {
+    const st = getBlendedStageProps();
+
+    // 1. Sky Gradient (Dramatically shifts Morning -> Noon -> Sunset -> Deep Twilight)
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, 225);
+    skyGrad.addColorStop(0, st.skyTop);
+    skyGrad.addColorStop(0.55, st.skyMid);
+    skyGrad.addColorStop(1, st.skyBot);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, W, 228);
+
+    // Twinkling evening stars in Sunset & Twilight Finale
+    if (st.starAlpha > 0.02) {
+      for (const s of skyStars) {
+        const tw = 0.45 + 0.55 * Math.sin(worldTime * 3.8 + s.phase);
+        ctx.fillStyle = `rgba(255, 250, 210, ${st.starAlpha * tw})`;
+        ctx.beginPath();
+        ctx.arc(s.rx * W, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Prominent Sun (Arcs across the sky & turns glowing crimson-orange at sunset!)
+    ctx.save();
+    const glowR = st.sunRadius * 1.65;
+    const sunGrad = ctx.createRadialGradient(st.sunX, st.sunY, 6, st.sunX, st.sunY, glowR);
+    sunGrad.addColorStop(0, '#FFFFFF');
+    sunGrad.addColorStop(0.42, st.sunColor);
+    sunGrad.addColorStop(1, 'rgba(255,180,100,0)');
+    ctx.fillStyle = sunGrad;
+    ctx.beginPath();
+    ctx.arc(st.sunX, st.sunY, glowR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp sun core disc so kids clearly notice the sun changing size, color & height
+    ctx.fillStyle = st.sunColor;
+    ctx.globalAlpha = 0.9;
+    ctx.beginPath();
+    ctx.arc(st.sunX, st.sunY, st.sunRadius * 0.52, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // Golden Crescent Moon & Evening Star appearing in Stage 4 Twilight Finale!
+    if (st.starAlpha > 0.45) {
+      const moonAlpha = Math.min(1, (st.starAlpha - 0.45) * 1.85);
+      const mx = W * 0.22;
+      const my = 142;
+      ctx.globalAlpha = moonAlpha;
+      ctx.fillStyle = '#FFF3B0';
+      ctx.beginPath();
+      ctx.arc(mx, my, 25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = st.skyTop;
+      ctx.beginPath();
+      ctx.arc(mx + 9, my - 6, 21, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Clouds & Birds
+    for (const c of clouds) {
+      ctx.save();
+      ctx.translate(c.x, c.y);
+      ctx.scale(c.scale, c.scale);
+      ctx.fillStyle = st.starAlpha > 0.35 ? 'rgba(255, 185, 165, 0.48)' : 'rgba(255, 255, 255, 0.84)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 22, 0, Math.PI * 2);
+      ctx.arc(20, -6, 26, 0, Math.PI * 2);
+      ctx.arc(44, 0, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.strokeStyle = 'rgba(60, 50, 80, 0.45)';
+    ctx.lineWidth = 2.2;
+    for (const b of birds) {
+      const flap = Math.sin(worldTime * 8 + b.phase) * 5;
+      ctx.beginPath();
+      ctx.moveTo(b.x - 8, b.y - flap);
+      ctx.quadraticCurveTo(b.x - 3, b.y - 5, b.x, b.y);
+      ctx.quadraticCurveTo(b.x + 3, b.y - 5, b.x + 8, b.y - flap);
+      ctx.stroke();
+    }
+
+    // Distant Rolling Hills
+    ctx.fillStyle = st.grassBot;
+    ctx.beginPath();
+    ctx.moveTo(0, 218);
+    for (let x = 0; x <= W; x += 120) {
+      ctx.quadraticCurveTo(x + 60, 182 + (x % 240 === 0 ? -12 : 8), x + 120, 218);
+    }
+    ctx.lineTo(W, 298);
+    ctx.lineTo(0, 298);
+    ctx.closePath();
+    ctx.fill();
+
+    // Upper Park Grass
+    ctx.fillStyle = st.grassTop;
+    ctx.fillRect(0, 214, W, TRACK_TOP - 214);
+
+    // Overhead Buntings & 8 Park Trees
+    drawBuntings();
+    for (const tr of trees) drawTree(tr, st);
+
+    // Upper Balloons & Glowing Paper Lanterns
+    for (const bal of balloons) if (bal.y < TRACK_TOP) drawBalloon(bal);
+    for (const lan of lanterns) if (lan.y < TRACK_TOP) drawLantern(lan, st.lanternGlow);
+
+    // Upper Fence & 8 Upper Spectators
+    drawFence(264);
+    for (const sp of spectators) if (sp.isTop) drawSpectator(sp);
+
+    // Upper Wildflowers & Course Flags
+    for (const fl of flowerPatches) if (fl.y < TRACK_TOP) drawFlowerPatch(fl);
+    for (const fg of courseFlags) if (fg.y < TRACK_TOP) drawCourseFlag(fg);
+
+    // 2. Bicycle Race Track & Victory Lawn
+    const trackGrad = ctx.createLinearGradient(0, TRACK_TOP, 0, TRACK_BOT);
+    trackGrad.addColorStop(0, st.trackTop);
+    trackGrad.addColorStop(1, st.trackBot);
+    ctx.fillStyle = trackGrad;
+    ctx.fillRect(0, TRACK_TOP, goalX + 18, TRACK_BOT - TRACK_TOP);
+
+    const lawnGrad = ctx.createLinearGradient(goalX + 18, TRACK_TOP, W, TRACK_BOT);
+    lawnGrad.addColorStop(0, st.grassTop);
+    lawnGrad.addColorStop(1, st.grassBot);
+    ctx.fillStyle = lawnGrad;
+    ctx.fillRect(goalX + 18, TRACK_TOP, W - (goalX + 18), TRACK_BOT - TRACK_TOP);
+
+    // White Track Borders & Lane Dashes
+    ctx.fillStyle = '#FFF8EC';
+    ctx.fillRect(0, TRACK_TOP - 5, W, 6);
+    ctx.fillRect(0, TRACK_BOT - 1, W, 6);
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([18, 22]);
+    for (let l = 1; l < 5; l++) {
+      const ly = TRACK_TOP + ((TRACK_BOT - TRACK_TOP) / 5) * l;
+      ctx.beginPath();
+      ctx.moveTo(startX, ly);
+      ctx.lineTo(goalX, ly);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Start Line
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.fillRect(startX, TRACK_TOP, 10, TRACK_BOT - TRACK_TOP);
+
+    // Red Danger Zone right before Goal Tape (warns player not to cross early!)
+    const dangerW = 115;
+    const playerNearDanger = Math.max(0, 1 - (goalX - player.x) / 155);
+    const pulse = 0.16 + playerNearDanger * (0.2 + 0.12 * Math.sin(worldTime * 10));
+    ctx.fillStyle = `rgba(255, 82, 82, ${pulse})`;
+    ctx.fillRect(goalX - dangerW, TRACK_TOP + 2, dangerW, TRACK_BOT - TRACK_TOP - 4);
+
+    // Painted chevrons pointing LEFT (← pull back!)
+    ctx.save();
+    ctx.strokeStyle = `rgba(255, 240, 200, ${0.34 + playerNearDanger * 0.42})`;
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let row = 0; row < 5; row++) {
+      const cy = TRACK_TOP + 42 + row * 75;
+      const cx = goalX - 54 - ((worldTime * 28) % 26);
+      ctx.beginPath();
+      ctx.moveTo(cx + 14, cy - 14);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx + 14, cy + 14);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    drawFinishLineBase();
+    for (const cn of trackCones) drawCone(cn.x, cn.y);
+    drawCameraTripod(cameras[0].x, cameras[0].y);
+
+    // Chain Ripples on ground
+    for (const rp of chainRipples) {
+      ctx.save();
+      ctx.strokeStyle = rp.color;
+      ctx.globalAlpha = Math.max(0, rp.alpha);
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.ellipse(rp.x, rp.y + 12, rp.r, rp.r * 0.56, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Warm Golden Twilight Spotlight on the lone survivor in Stage 4 Finale!
+    if (gameState === 'FINALE' || gameState === 'WIN' || (gameState === 'PLAYING' && finishedCount >= ANIMAL_SPECIES.length - 1)) {
+      const spotStrength = (gameState === 'FINALE' || gameState === 'WIN') ? 0.55 : 0.28;
+      ctx.save();
+      const spot = ctx.createRadialGradient(player.x, player.y, 14, player.x, player.y, 185);
+      spot.addColorStop(0, `rgba(255, 242, 165, ${spotStrength})`);
+      spot.addColorStop(1, 'rgba(255, 242, 165, 0)');
+      ctx.fillStyle = spot;
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, 185, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 3. Depth-sorted Cyclists (10 Spaced-Out Animals + Player)
+    const renderList = [];
+    for (const a of animals) renderList.push({ type: 'animal', y: a.y, obj: a });
+    renderList.push({ type: 'player', y: player.y, obj: player });
+    renderList.sort((a, b) => a.y - b.y);
+
+    for (const item of renderList) {
+      if (item.type === 'animal') drawAnimalCyclist(item.obj, st.shadowLen);
+      else drawPlayerCyclist(item.obj, st.shadowLen);
+    }
+
+    // Visible Chain Reaction Arcs & Traveling Spark Stars between animals!
+    for (const arc of chainArcs) {
+      const alpha = Math.max(0, arc.life / arc.maxLife);
+      const progress = 1 - alpha;
+      const sx = arc.aRef ? arc.aRef.x : arc.ax;
+      const sy = (arc.aRef ? arc.aRef.y : arc.ay) - 22;
+      const tx = arc.bRef.x;
+      const ty = arc.bRef.y - 22;
+      const midX = (sx + tx) * 0.5;
+      const midY = Math.min(sy, ty) - 48;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = arc.depth === 1 ? '#FFE066' : '#4CC9F0';
+      ctx.lineWidth = 6.5;
+      ctx.lineCap = 'round';
+      ctx.setLineDash([12, 8]);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.quadraticCurveTo(midX, midY, tx, ty);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Traveling star spark along the curve
+      const u = Math.min(1, progress * 1.4);
+      const px = (1 - u) * (1 - u) * sx + 2 * (1 - u) * u * midX + u * u * tx;
+      const py = (1 - u) * (1 - u) * sy + 2 * (1 - u) * u * midY + u * u * ty;
+      ctx.fillStyle = '#FFFFFF';
+      drawStarShape(px, py, 5, 13, 6, worldTime * 8);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Stretchy Red/Gold Finish Ribbon & Lower Camera
+    drawFinishTapeAndArch();
+    drawCameraTripod(cameras[1].x, cameras[1].y);
+
+    // Pure Visual Hand & Arrow Prompts during active play
+    if (gameState === 'PLAYING') {
+      drawVisualPlayHints();
+    }
+
+    // 4. Lower Foreground Grass, Flags, Flowers, Lanterns, Balloons & 8 Lower Spectators
+    ctx.fillStyle = st.grassBot;
+    ctx.fillRect(0, TRACK_BOT + 5, W, H - (TRACK_BOT + 5));
+
+    for (const fg of courseFlags) if (fg.y >= TRACK_BOT) drawCourseFlag(fg);
+    for (const fl of flowerPatches) if (fl.y >= TRACK_BOT) drawFlowerPatch(fl);
+    for (const lan of lanterns) if (lan.y >= TRACK_BOT) drawLantern(lan, st.lanternGlow);
+    for (const bal of balloons) if (bal.y >= TRACK_BOT) drawBalloon(bal);
+    drawFence(766);
+    for (const sp of spectators) if (!sp.isTop) drawSpectator(sp);
+
+    // Particles & Fireworks
+    for (const pt of particles) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
+      ctx.fillStyle = pt.color;
+      if (pt.square) {
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(pt.life * 8);
+        ctx.fillRect(-pt.r, -pt.r * 0.6, pt.r * 2, pt.r * 1.2);
+      } else {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    for (const fw of fireworks) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, fw.life / fw.maxLife);
+      ctx.fillStyle = fw.color;
+      drawStarShape(fw.x, fw.y, 5, fw.r * 1.4, fw.r * 0.6, fw.life * 5);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 5. Top HUD:
+    // - Left: Push Star Jar
+    // - Center: BRIGHT Cream Photo Collection Album (fills left-to-right with BIG colorful animal faces!)
+    // - Right: 4-Stage Sun/Moon Time Dial + Sound/Replay Buttons
+    drawHUD();
+
+    // Flying Stars & Flying Colorful Portraits
+    for (const stStar of flyingStars) {
+      ctx.save();
+      ctx.translate(stStar.x, stStar.y);
+      ctx.scale(stStar.scale, stStar.scale);
+      ctx.fillStyle = '#FFD166';
+      ctx.strokeStyle = '#FF9F1C';
+      ctx.lineWidth = 2.5;
+      drawStarShape(0, 0, 5, 16, 7, worldTime * 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    for (const fp of flyingPhotos) {
+      const u = fp.t;
+      const x = lerp(fp.sx, fp.tx, u);
+      const y = lerp(fp.sy, fp.ty, u) - Math.sin(u * Math.PI) * 65;
+      const sc = 1.38 - u * 0.38;
+      const slot = getPhotoSlotRect(fp.slotOrderIdx);
+      drawFilledPhotoFrame(x, y, slot.w * sc, slot.h * sc, fp.species, (1 - u) * 0.25);
+    }
+
+    // Camera Shutter Flash
+    if (cameraFlashAlpha > 0.01) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${cameraFlashAlpha * 0.52})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // 6. End-of-Race Overlays (Funny Early-Finish Fail OR Grand Twilight Victory)
+    if (gameState === 'FAIL') drawFailOverlay();
+    else if (gameState === 'WIN') drawWinOverlay();
+  }
+
+  // =========================================================
+  // Scenery & Prop Renderers
+  // =========================================================
+  function drawBuntings() {
+    const cols = ['#FF595E', '#FFCA3A', '#8AC926', '#4CC9F0', '#F15BB5', '#FF924C'];
+    for (const b of buntings) {
+      ctx.strokeStyle = 'rgba(90, 70, 60, 0.5)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(b.x1, b.y1);
+      ctx.quadraticCurveTo((b.x1 + b.x2) * 0.5, (b.y1 + b.y2) * 0.5 + b.sag, b.x2, b.y2);
+      ctx.stroke();
+
+      for (let i = 1; i <= b.count; i++) {
+        const t = i / (b.count + 1);
+        const px = (1 - t) * (1 - t) * b.x1 + 2 * (1 - t) * t * ((b.x1 + b.x2) * 0.5) + t * t * b.x2;
+        const py = (1 - t) * (1 - t) * b.y1 + 2 * (1 - t) * t * ((b.y1 + b.y2) * 0.5 + b.sag) + t * t * b.y2;
+        const sway = Math.sin(worldTime * 3.2 + i) * 3;
+        ctx.fillStyle = cols[i % cols.length];
+        ctx.beginPath();
+        ctx.moveTo(px - 8, py);
+        ctx.lineTo(px + 8, py);
+        ctx.lineTo(px + sway, py + 16);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
+
+  function drawTree(tr, st) {
+    const sway = Math.sin(worldTime * 1.8 + tr.phase) * 4;
+    ctx.save();
+    ctx.translate(tr.x, tr.y);
+    ctx.scale(tr.scale, tr.scale);
+    ctx.fillStyle = 'rgba(0,0,0,0.14)';
+    ctx.beginPath();
+    ctx.ellipse(st.shadowLen * 0.35, 34, 24, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#7F5539';
+    roundRect(-7, 0, 14, 36, 4);
+    ctx.fill();
+    const leafColors = ['#52B788', '#74C69D', '#95D5B2'];
+    ctx.fillStyle = leafColors[tr.kind];
+    if (tr.kind === 1) {
+      ctx.beginPath();
+      ctx.moveTo(sway, -48);
+      ctx.lineTo(-28, 8);
+      ctx.lineTo(28, 8);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(sway, -18, 25, 0, Math.PI * 2);
+      ctx.arc(-16 + sway * 0.7, -6, 19, 0, Math.PI * 2);
+      ctx.arc(16 + sway * 0.7, -6, 19, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawCourseFlag(fg) {
+    const wave = Math.sin(worldTime * 5 + fg.phase) * 4;
+    ctx.save();
+    ctx.translate(fg.x, fg.y);
+    ctx.strokeStyle = '#FFF';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -36);
+    ctx.stroke();
+
+    ctx.fillStyle = fg.color;
+    ctx.beginPath();
+    ctx.moveTo(1, -35);
+    ctx.quadraticCurveTo(13, -39 + wave, 26, -29 + wave * 0.7);
+    ctx.lineTo(1, -21);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawLantern(lan, glow) {
+    const sway = Math.sin(worldTime * 2.3 + lan.phase) * 2.5;
+    ctx.save();
+    ctx.translate(lan.x, lan.y);
+    ctx.strokeStyle = '#6C4A32';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(0, 18);
+    ctx.lineTo(0, -24);
+    ctx.lineTo(10, -24);
+    ctx.stroke();
+
+    const lx = 10 + sway;
+    const ly = -12;
+    if (glow > 0.05) {
+      const g = ctx.createRadialGradient(lx, ly, 4, lx, ly, 46);
+      g.addColorStop(0, `rgba(255, 232, 132, ${0.8 * glow})`);
+      g.addColorStop(1, 'rgba(255, 180, 70, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 46, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = glow > 0.3 ? '#FFE66D' : lan.color;
+    ctx.beginPath();
+    ctx.ellipse(lx, ly, 9, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#3D2C2E';
+    ctx.fillRect(lx - 5, ly - 13, 10, 3);
+    ctx.fillRect(lx - 4, ly + 10, 8, 3);
+    ctx.restore();
+  }
+
+  function drawBalloon(bal) {
+    const bx = bal.x + Math.sin(worldTime * 2 + bal.phase) * 5;
+    const by = bal.y + Math.cos(worldTime * 2.6 + bal.phase) * 5;
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(bal.x, bal.y + 38);
+    ctx.quadraticCurveTo(bx, by + 20, bx, by + 12);
+    ctx.stroke();
+
+    ctx.fillStyle = bal.color;
+    ctx.beginPath();
+    ctx.ellipse(bx, by, 12, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.beginPath();
+    ctx.ellipse(bx - 4, by - 5, 3, 5, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawFlowerPatch(fl) {
+    const cols = ['#FF6B8B', '#FFD166', '#FFFFFF', '#72EFDD'];
+    for (let i = 0; i < 3; i++) {
+      const fx = fl.x + (i - 1) * 11;
+      const fy = fl.y + (i % 2) * 4;
+      ctx.fillStyle = cols[(i + Math.floor(fl.hue)) % cols.length];
+      ctx.beginPath();
+      ctx.arc(fx, fy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFBE0B';
+      ctx.beginPath();
+      ctx.arc(fx, fy, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawCone(x, y) {
+    ctx.fillStyle = '#FF595E';
+    ctx.beginPath();
+    ctx.moveTo(x, y - 18);
+    ctx.lineTo(x - 10, y + 4);
+    ctx.lineTo(x + 10, y + 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(x - 5, y - 8, 10, 4);
+    ctx.fillStyle = '#D62828';
+    ctx.fillRect(x - 12, y + 3, 24, 4);
+  }
+
+  function drawCameraTripod(x, y) {
+    ctx.strokeStyle = '#3A3A4A';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 14);
+    ctx.lineTo(x - 10, y + 10);
+    ctx.moveTo(x, y - 14);
+    ctx.lineTo(x + 10, y + 10);
+    ctx.moveTo(x, y - 14);
+    ctx.lineTo(x, y + 12);
+    ctx.stroke();
+
+    ctx.fillStyle = '#2B2D42';
+    roundRect(x - 12, y - 28, 22, 15, 4);
+    ctx.fill();
+    ctx.fillStyle = '#8ECAE6';
+    ctx.beginPath();
+    ctx.arc(x - 12, y - 20, 5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawFence(y) {
+    ctx.fillStyle = 'rgba(255, 250, 242, 0.85)';
+    ctx.fillRect(0, y - 14, goalX + 20, 5);
+    ctx.fillRect(0, y - 4, goalX + 20, 5);
+    for (let x = 20; x < goalX + 20; x += 36) {
+      ctx.fillRect(x, y - 22, 6, 26);
+    }
+  }
+
+  function drawSpectator(sp) {
+    const speed = 3.2 + sp.cheerBoost * 8 + finishedCount * 0.25;
+    const hop = Math.abs(Math.sin(worldTime * speed + sp.phase)) * (5 + sp.cheerBoost * 12);
+    const wave = Math.sin(worldTime * (speed * 1.4) + sp.phase) * 0.55;
+
+    ctx.save();
+    ctx.translate(sp.x, sp.y - hop);
+
+    ctx.fillStyle = sp.shirt;
+    roundRect(-12, -16, 24, 24, 8);
+    ctx.fill();
+
+    ctx.strokeStyle = sp.shirt;
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-10, -10);
+    ctx.lineTo(-19, -24 + Math.sin(wave) * 8);
+    ctx.moveTo(10, -10);
+    ctx.lineTo(19, -26 - Math.sin(wave) * 8);
+    ctx.stroke();
+
+    const hx = 19;
+    const hy = -26 - Math.sin(wave) * 8;
+    ctx.fillStyle = sp.flagColor;
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    ctx.lineTo(hx + 13, hy - 5);
+    ctx.lineTo(hx + 2, hy - 11);
+    ctx.closePath();
+    ctx.fill();
+
+    if (sp.hasEars) {
+      ctx.fillStyle = sp.hat;
+      ctx.beginPath();
+      ctx.arc(-8, -35, 5, 0, Math.PI * 2);
+      ctx.arc(8, -35, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = sp.skin;
+    ctx.beginPath();
+    ctx.arc(0, -26, 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = sp.hat;
+    ctx.beginPath();
+    ctx.arc(0, -28, 10, Math.PI, Math.PI * 2);
+    ctx.fill();
+
+    if (sp.isTop) {
+      ctx.fillStyle = '#2B2D42';
+      ctx.beginPath();
+      ctx.arc(-3.5, -26, 1.6, 0, Math.PI * 2);
+      ctx.arc(3.5, -26, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawFinishLineBase() {
+    const sq = 16;
+    const rows = Math.ceil((TRACK_BOT - TRACK_TOP) / sq);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < 2; c++) {
+        ctx.fillStyle = (r + c) % 2 === 0 ? '#FFFFFF' : '#2B2D42';
+        const h = Math.min(sq, TRACK_BOT - (TRACK_TOP + r * sq));
+        ctx.fillRect(goalX - 6 + c * 12, TRACK_TOP + r * sq, 12, h);
+      }
+    }
+
+    ctx.fillStyle = '#E63946';
+    roundRect(goalX - 7, TRACK_TOP - 64, 14, 70, 5);
+    ctx.fill();
+    ctx.fillStyle = '#FFD166';
+    ctx.beginPath();
+    ctx.arc(goalX, TRACK_TOP - 68, 11, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawFinishTapeAndArch() {
+    ctx.save();
+    if (tapeSnapTimer > 0.15) {
+      ctx.strokeStyle = '#FF3B5C';
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(goalX, TRACK_TOP - 10);
+      ctx.quadraticCurveTo(goalX + 26, (TRACK_TOP + TRACK_BOT) * 0.35, goalX + 34, (TRACK_TOP + TRACK_BOT) * 0.44);
+      ctx.moveTo(goalX, TRACK_BOT + 10);
+      ctx.quadraticCurveTo(goalX + 26, (TRACK_TOP + TRACK_BOT) * 0.65, goalX + 34, (TRACK_TOP + TRACK_BOT) * 0.56);
+      ctx.stroke();
+    } else {
+      const isGoldenFinale = gameState === 'FINALE' || gameState === 'WIN';
+      ctx.strokeStyle = isGoldenFinale ? '#FFD166' : '#FF3B5C';
+      ctx.lineWidth = isGoldenFinale ? 8 : 6;
+      ctx.beginPath();
+      ctx.moveTo(goalX, TRACK_TOP - 8);
+      ctx.quadraticCurveTo(goalX + tapeStretchX, (TRACK_TOP + TRACK_BOT) * 0.5, goalX, TRACK_BOT + 8);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    ctx.fillStyle = '#E63946';
+    roundRect(goalX - 7, TRACK_BOT - 16, 14, 34, 5);
+    ctx.fill();
+    ctx.fillStyle = '#FFD166';
+    ctx.beginPath();
+    ctx.arc(goalX, TRACK_BOT - 20, 11, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // =========================================================
+  // Bicycles, 10 Animal Faces & Player Cyclist
+  // =========================================================
+  function drawBicycleBase(frameColor, wheelAngle, pedalAngle, starUpgrades = 0) {
+    if (starUpgrades >= 16) {
+      const rCols = ['#FF595E', '#FFCA3A', '#8AC926', '#4CC9F0'];
+      for (let i = 0; i < 4; i++) {
+        ctx.fillStyle = rCols[i];
+        ctx.globalAlpha = 0.55;
+        roundRect(-48 - i * 4, 2 + i * 4, 26, 3.5, 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    for (const wx of [-22, 22]) {
+      ctx.save();
+      ctx.translate(wx, 14);
+      ctx.strokeStyle = '#2B2D42';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#EDF2F4';
+      ctx.lineWidth = 1.6;
+      for (let s = 0; s < 4; s++) {
+        const ang = wheelAngle + (s * Math.PI) / 4;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ang) * -12, Math.sin(ang) * -12);
+        ctx.lineTo(Math.cos(ang) * 12, Math.sin(ang) * 12);
+        ctx.stroke();
+      }
+      ctx.fillStyle = frameColor;
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.strokeStyle = frameColor;
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-22, 14);
+    ctx.lineTo(-4, 14);
+    ctx.lineTo(13, -4);
+    ctx.lineTo(-10, -4);
+    ctx.closePath();
+    ctx.moveTo(-4, 14);
+    ctx.lineTo(-12, -10);
+    ctx.moveTo(22, 14);
+    ctx.lineTo(12, -14);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#3D405B';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(8, -14);
+    ctx.lineTo(17, -16);
+    ctx.moveTo(-17, -10);
+    ctx.lineTo(-7, -10);
+    ctx.stroke();
+
+    if (starUpgrades >= 3) {
+      const w = Math.sin(worldTime * 9) * 4;
+      ctx.strokeStyle = '#FF595E';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(14, -15);
+      ctx.quadraticCurveTo(4, -10 + w, -2, -6 - w);
+      ctx.stroke();
+      ctx.strokeStyle = '#FFCA3A';
+      ctx.beginPath();
+      ctx.moveTo(14, -15);
+      ctx.quadraticCurveTo(4, -6 - w, -3, -2 + w);
+      ctx.stroke();
+    }
+
+    if (starUpgrades >= 7) {
+      const bx = -26 + Math.sin(worldTime * 3.5) * 4;
+      const by = -44 + Math.cos(worldTime * 4) * 3;
+      ctx.strokeStyle = '#FFF';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-14, -10);
+      ctx.lineTo(bx, by + 10);
+      ctx.stroke();
+      ctx.fillStyle = '#FF4D6D';
+      ctx.beginPath();
+      ctx.arc(bx - 5, by, 6, 0, Math.PI * 2);
+      ctx.arc(bx + 5, by, 6, 0, Math.PI * 2);
+      ctx.moveTo(bx - 10.5, by + 2);
+      ctx.lineTo(bx, by + 13);
+      ctx.lineTo(bx + 10.5, by + 2);
+      ctx.fill();
+    }
+
+    const px = -4 + Math.cos(pedalAngle) * 7;
+    const py = 14 + Math.sin(pedalAngle) * 7;
+    ctx.strokeStyle = '#555';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(-4, 14);
+    ctx.lineTo(px, py);
+    ctx.stroke();
+  }
+
+  function drawAnimalHead(species, happy = false, startled = false, staticIcon = false) {
+    const id = species.id;
+    const body = species.body;
+    const acc = species.accent;
+
+    if (id === 'rabbit') {
+      const bounce = staticIcon ? 0 : Math.sin(worldTime * 7) * 0.08;
+      for (const s of [-1, 1]) {
+        ctx.save();
+        ctx.translate(s * 6, -11);
+        ctx.rotate(s * (0.16 + bounce));
+        ctx.fillStyle = body;
+        ctx.strokeStyle = 'rgba(60,40,50,0.22)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.ellipse(0, -10, 5, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = acc;
+        ctx.beginPath();
+        ctx.ellipse(0, -10, 2.7, 8.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    } else if (id === 'bear' || id === 'panda') {
+      ctx.fillStyle = id === 'panda' ? acc : body;
+      ctx.beginPath();
+      ctx.arc(-11, -11, 6.8, 0, Math.PI * 2);
+      ctx.arc(11, -11, 6.8, 0, Math.PI * 2);
+      ctx.fill();
+      if (id !== 'panda') {
+        ctx.fillStyle = acc;
+        ctx.beginPath();
+        ctx.arc(-11, -11, 3.8, 0, Math.PI * 2);
+        ctx.arc(11, -11, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (id === 'elephant') {
+      ctx.fillStyle = body;
+      ctx.beginPath();
+      ctx.ellipse(-15, -2, 9, 13, -0.2, 0, Math.PI * 2);
+      ctx.ellipse(14, -2, 8.5, 12, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#F8BBD0';
+      ctx.beginPath();
+      ctx.ellipse(-15, -2, 5, 8, -0.2, 0, Math.PI * 2);
+      ctx.ellipse(14, -2, 4.5, 7.5, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'giraffe') {
+      ctx.strokeStyle = acc;
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(-5, -13);
+      ctx.lineTo(-7, -22);
+      ctx.moveTo(5, -13);
+      ctx.lineTo(7, -22);
+      ctx.stroke();
+      ctx.fillStyle = acc;
+      ctx.beginPath();
+      ctx.arc(-7, -22, 3.6, 0, Math.PI * 2);
+      ctx.arc(7, -22, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'lion') {
+      ctx.fillStyle = acc;
+      for (let i = 0; i < 10; i++) {
+        const a = (i * Math.PI * 2) / 10;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * 13.5, Math.sin(a) * 13.5, 7.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (id === 'fox' || id === 'pig') {
+      ctx.fillStyle = id === 'fox' ? body : acc;
+      for (const s of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(s * 4, -12);
+        ctx.lineTo(s * 14, -23);
+        ctx.lineTo(s * 15, -7);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Main Head Circle with subtle crisp outline so white animals pop clearly on bright backgrounds!
+    ctx.fillStyle = body;
+    ctx.strokeStyle = 'rgba(45, 45, 65, 0.22)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Front Facial Features
+    if (id === 'penguin') {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(1.5, 2.5, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = acc;
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(18, 3);
+      ctx.lineTo(8, 6.5);
+      ctx.closePath();
+      ctx.fill();
+    } else if (id === 'elephant') {
+      const lift = startled || happy ? -8 : 3;
+      ctx.strokeStyle = body;
+      ctx.lineWidth = 6.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(9, 2);
+      ctx.quadraticCurveTo(20, 4, 21, lift);
+      ctx.stroke();
+    } else if (id === 'panda') {
+      ctx.fillStyle = acc;
+      ctx.beginPath();
+      ctx.ellipse(-4.5, -2, 4.6, 5.6, -0.2, 0, Math.PI * 2);
+      ctx.ellipse(5.5, -2, 4.6, 5.6, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(1, 4.5, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'frog') {
+      ctx.fillStyle = body;
+      ctx.beginPath();
+      ctx.arc(-6, -13.5, 6.5, 0, Math.PI * 2);
+      ctx.arc(6, -13.5, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'pig') {
+      ctx.fillStyle = acc;
+      ctx.beginPath();
+      ctx.ellipse(3.5, 3, 6.5, 4.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#7A1C3B';
+      ctx.beginPath();
+      ctx.arc(1.8, 3, 1.3, 0, Math.PI * 2);
+      ctx.arc(5.4, 3, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'fox') {
+      ctx.fillStyle = acc;
+      ctx.beginPath();
+      ctx.arc(-4, 5, 7, 0, Math.PI * 2);
+      ctx.arc(6, 5, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2B2D42';
+      ctx.beginPath();
+      ctx.arc(11, 2, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'bear' || id === 'lion' || id === 'giraffe') {
+      ctx.fillStyle = id === 'giraffe' ? '#FFE8A3' : acc;
+      ctx.beginPath();
+      ctx.ellipse(3, 4, 6.5, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#3D2C2E';
+      ctx.beginPath();
+      ctx.arc(4.5, 2, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'rabbit') {
+      ctx.fillStyle = '#FF758F';
+      ctx.beginPath();
+      ctx.arc(3, 2.5, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Eyes & Smile
+    const eyeY = id === 'frog' ? -13.5 : -2.8;
+    const eyeX1 = id === 'frog' ? -6 : -4;
+    const eyeX2 = id === 'frog' ? 6 : 6;
+
+    if (happy) {
+      ctx.strokeStyle = id === 'panda' ? '#FFF' : '#2B2D42';
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      for (const ex of [eyeX1, eyeX2]) {
+        ctx.beginPath();
+        ctx.arc(ex, eyeY + 1.5, 3.2, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+      }
+      if (id !== 'penguin' && id !== 'pig') {
+        ctx.strokeStyle = '#E63946';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(2, 6.5, 3.5, 0.1, Math.PI - 0.1);
+        ctx.stroke();
+      }
+    } else if (startled) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(eyeX1, eyeY, 4.2, 0, Math.PI * 2);
+      ctx.arc(eyeX2, eyeY, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#111';
+      ctx.beginPath();
+      ctx.arc(eyeX1 + 0.8, eyeY, 2, 0, Math.PI * 2);
+      ctx.arc(eyeX2 + 0.8, eyeY, 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = id === 'panda' ? '#FFFFFF' : '#2B2D42';
+      ctx.beginPath();
+      ctx.arc(eyeX1, eyeY, 2.4, 0, Math.PI * 2);
+      ctx.arc(eyeX2, eyeY, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Rosy Cheeks
+    ctx.fillStyle = 'rgba(255, 105, 135, 0.5)';
+    ctx.beginPath();
+    ctx.arc(-7, 4, 3.2, 0, Math.PI * 2);
+    ctx.arc(8.5, 4, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawAnimalCyclist(a, shadowLen) {
+    const hop = a.finished ? Math.abs(Math.sin(worldTime * 6 + a.cheerPhase)) * 10 : 0;
+    const chainHop = (!a.finished && a.chainGlow > 0.2) ? Math.sin(a.chainGlow * Math.PI) * 9 : 0;
+    const sc = a.species.size;
+
+    ctx.save();
+    ctx.translate(a.x, a.y - hop - chainHop);
+
+    // Highlight halo when chained!
+    if (!a.finished && a.chainGlow > 0.05) {
+      ctx.fillStyle = `rgba(114, 239, 221, ${a.chainGlow * 0.48})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 24, 38, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Ground shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.17)';
+    ctx.beginPath();
+    ctx.ellipse(shadowLen * 0.4, 28 + hop + chainHop, 32 * sc, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.scale(sc, sc);
+    if (a.finished) {
+      ctx.scale(-1, 1);
+    }
+
+    const lean = a.finished ? 0 : (a.startledTimer > 0 ? 0.16 : 0.05 + finishedCount * 0.013);
+    ctx.rotate(lean);
+
+    drawBicycleBase(a.species.bike, a.wheelAngle, a.pedalAngle, 0);
+
+    ctx.fillStyle = a.species.body;
+    const neckH = a.species.id === 'giraffe' ? 28 : 18;
+    roundRect(-12, -16 - (neckH - 18), 18, neckH, 8);
+    ctx.fill();
+
+    ctx.strokeStyle = a.species.body;
+    ctx.lineWidth = 5.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (a.finished) {
+      ctx.moveTo(-2, -14);
+      ctx.lineTo(12, -32);
+    } else {
+      ctx.moveTo(0, -12);
+      ctx.lineTo(14, -15);
+    }
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(2, a.species.id === 'giraffe' ? -38 : -28);
+    drawAnimalHead(a.species, a.finished, a.startledTimer > 0.15, false);
+    ctx.restore();
+
+    ctx.restore();
+
+    // Startled / Chain "!" or Early-Fail "?" Bubble
+    if (!a.finished && a.startledTimer > 0.2) {
+      ctx.save();
+      ctx.translate(a.x + 8, a.y - 68);
+      ctx.fillStyle = a.chainGlow > 0.5 ? '#72EFDD' : '#FFE066';
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#E63946';
+      roundRect(-2.5, -8, 5, 10, 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, 6, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (gameState === 'FAIL' && !a.finished) {
+      const bob = Math.sin(worldTime * 5 + a.idx) * 4;
+      ctx.save();
+      ctx.translate(a.x, a.y - 70 + bob);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(0, 0, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#3A86FF';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(0, -3, 5, Math.PI * 0.85, Math.PI * 2.1);
+      ctx.lineTo(0, 3);
+      ctx.stroke();
+      ctx.fillStyle = '#3A86FF';
+      ctx.beginPath();
+      ctx.arc(0, 8, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawPlayerCyclist(p, shadowLen) {
+    const isDanger = gameState === 'PLAYING' && (goalX - p.x < 110);
+    const isPulling = p.pullingTimer > 0.02;
+
+    ctx.save();
+    ctx.translate(p.x, p.y);
+
+    // Unmistakable Golden Halo Ring under Player
+    const ringPulse = 1 + Math.sin(worldTime * 5) * 0.07;
+    ctx.fillStyle = isDanger ? 'rgba(255, 75, 75, 0.42)' : 'rgba(255, 224, 70, 0.46)';
+    ctx.beginPath();
+    ctx.ellipse(0, 26, 42 * ringPulse, 14 * ringPulse, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = isDanger ? '#FF3B5C' : '#FFD166';
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.beginPath();
+    ctx.ellipse(shadowLen * 0.4, 28, 34, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    let tilt = 0;
+    if (p.wheelie > 0) tilt = -0.34 * p.wheelie;
+    else if (isPulling) tilt = -0.22;
+    else if (isDanger) tilt = Math.sin(worldTime * 18) * 0.08;
+    ctx.rotate(tilt);
+
+    drawBicycleBase('#FF3B5C', p.wheelAngle, p.pedalAngle, pushStarCount);
+
+    // Fluttering Yellow Cape
+    const capeWave = Math.sin(worldTime * 10) * 5;
+    ctx.fillStyle = '#FFD166';
+    ctx.beginPath();
+    ctx.moveTo(-8, -20);
+    ctx.quadraticCurveTo(-28, -14 + capeWave, -34, -2 - capeWave);
+    ctx.lineTo(-14, -4);
+    ctx.closePath();
+    ctx.fill();
+
+    // Kid Rider Body
+    ctx.fillStyle = '#3A86FF';
+    roundRect(-12, -20, 18, 22, 7);
+    ctx.fill();
+    ctx.fillStyle = '#FFE066';
+    drawStarShape(-3, -10, 5, 5.5, 2.5, 0);
+    ctx.fill();
+
+    // Arms
+    ctx.strokeStyle = '#FFCD94';
+    ctx.lineWidth = 5.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (gameState === 'WIN') {
+      ctx.moveTo(-1, -18);
+      ctx.lineTo(12, -38);
+    } else if (gameState === 'FAIL') {
+      const w = Math.sin(worldTime * 18) * 9;
+      ctx.moveTo(-2, -18);
+      ctx.lineTo(-16, -34 + w);
+      ctx.moveTo(2, -18);
+      ctx.lineTo(18, -34 - w);
+    } else {
+      ctx.moveTo(0, -16);
+      ctx.lineTo(14, -15);
+    }
+    ctx.stroke();
+
+    // Head
+    ctx.save();
+    ctx.translate(1, -31);
+    ctx.fillStyle = '#FFE0BD';
+    ctx.beginPath();
+    ctx.arc(0, 0, 13.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Bright Red Star Helmet
+    ctx.fillStyle = '#FF3B5C';
+    ctx.beginPath();
+    ctx.arc(-1, -3, 14.5, Math.PI * 0.95, Math.PI * 2.08);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    drawStarShape(1, -9, 5, 5, 2.2, 0);
+    ctx.fill();
+
+    // Crown upgrade (11+ stars) or Victory Crown / Silly Fail Crown!
+    if (gameState === 'FAIL') {
+      ctx.save();
+      ctx.translate(2, -20);
+      ctx.rotate(0.32 + Math.sin(worldTime * 8) * 0.12);
+      ctx.fillStyle = '#FFD166';
+      ctx.beginPath();
+      ctx.moveTo(-12, 6);
+      ctx.lineTo(-10, -8);
+      ctx.lineTo(-3, 0);
+      ctx.lineTo(3, -10);
+      ctx.lineTo(9, 0);
+      ctx.lineTo(13, -6);
+      ctx.lineTo(12, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    } else if (pushStarCount >= 11 || gameState === 'WIN') {
+      ctx.fillStyle = '#FFD166';
+      ctx.strokeStyle = '#F77F00';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(-9, -15);
+      ctx.lineTo(-9, -25);
+      ctx.lineTo(-3, -19);
+      ctx.lineTo(2, -27);
+      ctx.lineTo(7, -19);
+      ctx.lineTo(11, -25);
+      ctx.lineTo(11, -15);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Expressive Face
+    if (gameState === 'FAIL') {
+      ctx.fillStyle = 'rgba(255, 80, 100, 0.5)';
+      ctx.beginPath();
+      ctx.arc(4, 3, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#2B2D42';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(1, -4); ctx.lineTo(5, -1); ctx.lineTo(1, 2);
+      ctx.moveTo(11, -4); ctx.lineTo(7, -1); ctx.lineTo(11, 2);
+      ctx.stroke();
+    } else if (gameState === 'WIN' || gameState === 'FINALE') {
+      ctx.fillStyle = '#FF9F1C';
+      drawStarShape(6, -1, 5, 4.2, 1.8, worldTime * 4);
+      ctx.fill();
+      ctx.fillStyle = '#E63946';
+      ctx.beginPath();
+      ctx.arc(6, 5, 4.2, 0, Math.PI);
+      ctx.fill();
+    } else if (isDanger) {
+      ctx.fillStyle = '#FFF';
+      ctx.beginPath();
+      ctx.arc(6, -1, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#111';
+      ctx.beginPath();
+      ctx.arc(7, -1, 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#4CC9F0';
+      ctx.beginPath();
+      ctx.moveTo(-8, -8);
+      ctx.quadraticCurveTo(-13, 0, -8, 3);
+      ctx.quadraticCurveTo(-3, 0, -8, -8);
+      ctx.fill();
+    } else if (isPulling) {
+      ctx.strokeStyle = '#2B2D42';
+      ctx.lineWidth = 2.3;
+      ctx.beginPath();
+      ctx.moveTo(3, -3);
+      ctx.lineTo(8, -1);
+      ctx.lineTo(3, 1);
+      ctx.stroke();
+      ctx.fillStyle = '#FF758F';
+      ctx.beginPath();
+      ctx.arc(4, 4, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#2B2D42';
+      ctx.beginPath();
+      ctx.arc(6, -1, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#2B2D42';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(6, 3, 3.5, 0.1, Math.PI * 0.85);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // =========================================================
+  // Non-Verbal Animated Hand Prompts (Immediate Playability!)
+  // =========================================================
+  function drawCartoonHand(x, y, scale = 1, pressing = false) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+    ctx.strokeStyle = '#2B2D42';
+    ctx.lineWidth = 3;
+    if (pressing) {
+      ctx.beginPath();
+      ctx.arc(0, -14, 14, 0, Math.PI * 2);
+      ctx.strokeStyle = '#FFD166';
+      ctx.stroke();
+      ctx.strokeStyle = '#2B2D42';
+    }
+    ctx.beginPath();
+    ctx.roundRect(-6, -16, 11, 22, 5);
+    ctx.roundRect(-12, -2, 26, 22, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawVisualPlayHints() {
+    // Show welcoming animated hand hints right as the race opens (first 5.5s) or whenever idle > 3.5s
+    const showTutorial = stateTimer < 5.5 || idleHintTimer > 3.5;
+    const isDanger = goalX - player.x < 125;
+
+    // 1. Pull-Back Arrow (←) & Dragging Hand on Player
+    if (showTutorial || isDanger || player.x > goalX - 220) {
+      const slide = (worldTime * 1.5) % 1;
+      const hx = player.x + 8 - slide * 62;
+      const hy = player.y + 34;
+      const alpha = isDanger ? 0.96 : (showTutorial ? 0.88 : 0.45);
+
+      ctx.save();
+      ctx.globalAlpha = alpha * (1 - slide * 0.35);
+      ctx.strokeStyle = isDanger ? '#FF3B5C' : '#FFE066';
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(player.x - 20, player.y - 2);
+      ctx.lineTo(player.x - 68, player.y - 2);
+      ctx.moveTo(player.x - 50, player.y - 16);
+      ctx.lineTo(player.x - 68, player.y - 2);
+      ctx.lineTo(player.x - 50, player.y + 12);
+      ctx.stroke();
+
+      if (showTutorial || isDanger) {
+        drawCartoonHand(hx, hy, 0.82, true);
+      }
+      ctx.restore();
+    }
+
+    // 2. Tap-to-Push Hand over an unfinished Animal
+    if (showTutorial) {
+      let targetA = null;
+      for (const a of animals) {
+        if (!a.finished && (!targetA || Math.abs(a.x - (startX + (goalX - startX) * 0.5)) < Math.abs(targetA.x - (startX + (goalX - startX) * 0.5)))) {
+          targetA = a;
+        }
+      }
+      if (targetA) {
+        const poke = Math.abs(Math.sin(worldTime * 5.5));
+        ctx.save();
+        ctx.globalAlpha = 0.88;
+        ctx.strokeStyle = '#72EFDD';
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(targetA.x + 26, targetA.y - 18);
+        ctx.lineTo(targetA.x + 58, targetA.y - 18);
+        ctx.lineTo(targetA.x + 46, targetA.y - 28);
+        ctx.moveTo(targetA.x + 58, targetA.y - 18);
+        ctx.lineTo(targetA.x + 46, targetA.y - 8);
+        ctx.stroke();
+
+        drawCartoonHand(targetA.x + 4, targetA.y + 10 + poke * 10, 0.8, poke < 0.35);
+        ctx.restore();
+      }
+    }
+  }
+
+  // =========================================================
+  // Bright, Cheerful Top HUD:
+  // 1) Push Star Jar (Left)
+  // 2) Bright Photo Collection Album (Center — Large Colorful Faces in Order!)
+  // 3) 4-Stage Visual Time Bar & Buttons (Right)
+  // =========================================================
+  function drawEmptyPhotoFrame(cx, cy, w, h, isNext) {
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // Bright pastel cream slot (NO dark silhouettes!)
+    ctx.fillStyle = isNext ? '#FFF9DB' : '#FFFDF7';
+    ctx.strokeStyle = isNext ? '#FFB703' : '#E6CCB2';
+    ctx.lineWidth = isNext ? 3 : 2;
+    if (!isNext) ctx.setLineDash([6, 5]);
+    roundRect(-w / 2, -h / 2, w, h, 10);
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Cute soft camera icon on the NEXT slot to fill, subtle sunny star dot on remaining empty slots
+    if (isNext) {
+      const pulse = 1 + Math.sin(worldTime * 5) * 0.08;
+      ctx.scale(pulse, pulse);
+      ctx.fillStyle = '#FFD166';
+      roundRect(-14, -9, 28, 20, 5);
+      ctx.fill();
+      ctx.fillRect(-6, -13, 12, 5);
+      ctx.fillStyle = '#FFF';
+      ctx.beginPath();
+      ctx.arc(0, 1, 6, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = 'rgba(255, 195, 110, 0.38)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawFilledPhotoFrame(cx, cy, w, h, species, tilt = 0) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(tilt);
+
+    // Soft drop shadow
+    ctx.fillStyle = 'rgba(90, 55, 25, 0.18)';
+    roundRect(-w / 2 + 2, -h / 2 + 3, w, h, 10);
+    ctx.fill();
+
+    // Crisp White Polaroid Border + Golden Highlight Outline
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#FF9F1C';
+    ctx.lineWidth = 3;
+    roundRect(-w / 2, -h / 2, w, h, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    // Vivid Pastel Backdrop matching the animal!
+    ctx.fillStyle = species.bg || '#BDE0FE';
+    roundRect(-w / 2 + 4, -h / 2 + 4, w - 8, h - 8, 7);
+    ctx.fill();
+
+    // BIG, Colorful Zoomed-In Happy Animal Portrait filling the frame!
+    ctx.save();
+    const gy = species.id === 'rabbit' ? 6 : (species.id === 'giraffe' ? 5 : 2);
+    ctx.translate(0, gy);
+    const zoom = (Math.min(w, h) / 40) * (species.id === 'rabbit' ? 0.96 : 1.08);
+    ctx.scale(zoom, zoom);
+    drawAnimalHead(species, true, false, true);
+    ctx.restore();
+
+    // Shiny Gold Check Star Badge in top-right corner of the photo!
+    ctx.fillStyle = '#FFD166';
+    ctx.strokeStyle = '#F77F00';
+    ctx.lineWidth = 1.5;
+    drawStarShape(w / 2 - 7, -h / 2 + 7, 5, 9, 4.2, 0.2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawFourStageTimeDial() {
+    // Visual 4-Stage Sky Progress Pill (朝 -> 昼 -> 夕 -> 夜/夕暮れ) at top-right next to photo board
+    const dx = W - 152;
+    const dy = 20;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 252, 242, 0.92)';
+    ctx.strokeStyle = '#FFD166';
+    ctx.lineWidth = 2.5;
+    roundRect(dx - 26, dy - 12, 138, 26, 13);
+    ctx.fill();
+    ctx.stroke();
+
+    const stageColors = ['#7AD0FA', '#1894F4', '#FF763A', '#4A2C82'];
+    for (let s = 0; s < 4; s++) {
+      const ix = dx - 8 + s * 34;
+      const iy = dy + 1;
+      const active = currentStageIndex === s;
+      const passed = currentStageIndex >= s;
+
+      if (active) {
+        const p = 1 + stageBannerFlash * 0.35 + Math.sin(worldTime * 5) * 0.08;
+        ctx.fillStyle = stageColors[s];
+        ctx.beginPath();
+        ctx.arc(ix, iy, 10.5 * p, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = passed ? stageColors[s] : '#E9ECEF';
+        ctx.beginPath();
+        ctx.arc(ix, iy, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Tiny pictorial sun/moon icon inside each stage dot
+      ctx.fillStyle = passed ? '#FFF3B0' : '#ADB5BD';
+      if (s < 3) {
+        ctx.beginPath();
+        ctx.arc(ix, iy + (s === 1 ? -1.5 : 1.5), 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Tiny crescent moon for Stage 4 Twilight Finale!
+        ctx.beginPath();
+        ctx.arc(ix, iy, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = passed ? stageColors[3] : '#E9ECEF';
+        ctx.beginPath();
+        ctx.arc(ix + 1.8, iy - 1, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawHUD() {
+    // 1. Top-Left Push Star Jar (溜まるもの 2: 押し出した回数の星)
+    ctx.save();
+    const jx = 80;
+    const jy = 50;
+    ctx.fillStyle = 'rgba(255, 253, 245, 0.88)';
+    ctx.strokeStyle = '#FFD166';
+    ctx.lineWidth = 3.5;
+    roundRect(jx - 56, jy - 34, 112, 66, 18);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#D4A373';
+    roundRect(jx - 32, jy - 41, 64, 10, 5);
+    ctx.fill();
+
+    for (const js of jarStars) {
+      ctx.fillStyle = '#FFB703';
+      drawStarShape(jx + js.ox, jy + js.oy, 5, 8.5, 4, js.rot);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = '#FFE066';
+    ctx.strokeStyle = '#F77F00';
+    ctx.lineWidth = 2.5;
+    drawStarShape(jx - 46, jy - 25, 5, 15, 6.8, Math.sin(worldTime * 3) * 0.25);
+    ctx.fill();
+    ctx.stroke();
+
+    // 4 Visual Bike Upgrade Milestones (3, 7, 11, 16)
+    const milestones = [3, 7, 11, 16];
+    for (let m = 0; m < milestones.length; m++) {
+      const unlocked = pushStarCount >= milestones[m];
+      ctx.fillStyle = unlocked ? '#06D6A0' : 'rgba(140, 150, 170, 0.35)';
+      ctx.strokeStyle = '#FFF';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(jx - 28 + m * 19, jy + 36, 5.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 2. Top-Center BRIGHT Photo Collection Strip (溜まるもの 1: 先にゴールした動物の顔写真コレクション)
+    const board = getPhotoBoardBounds();
+    ctx.save();
+    // Bright Warm Cream Album Backing with Golden Frame!
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+    roundRect(board.x + 2, board.y + 4, board.w, board.h, 20);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 251, 238, 0.95)';
+    ctx.strokeStyle = '#FFB703';
+    ctx.lineWidth = 4;
+    roundRect(board.x, board.y, board.w, board.h, 20);
+    ctx.fill();
+    ctx.stroke();
+
+    // Bright green/gold progress fill bar along bottom inside album so accumulation is instantly readable!
+    const fillRatio = collectedPhotos.filter(Boolean).length / ANIMAL_SPECIES.length;
+    if (fillRatio > 0) {
+      ctx.fillStyle = 'rgba(6, 214, 160, 0.25)';
+      roundRect(board.x + 6, board.y + 6, (board.w - 12) * fillRatio, board.h - 12, 14);
+      ctx.fill();
+    }
+
+    // Render all 10 sequential left-to-right frames
+    const nextIdx = collectedPhotos.filter(Boolean).length;
+    for (let i = 0; i < ANIMAL_SPECIES.length; i++) {
+      const slot = getPhotoSlotRect(i);
+      const item = collectedPhotos[i];
+      if (item) {
+        const pop = 1 + item.popAnim * 0.35;
+        const dance = gameState === 'WIN' ? Math.sin(worldTime * 6 + i * 0.5) * 5 : 0;
+        drawFilledPhotoFrame(slot.cx, slot.cy + dance, slot.w * pop, slot.h * pop, item.species, 0);
+      } else {
+        drawEmptyPhotoFrame(slot.cx, slot.cy, slot.w, slot.h, i === nextIdx && flyingPhotos.length === 0);
+      }
+    }
+    ctx.restore();
+
+    // 3. Top-Right 4-Stage Visual Time Dial + Sound & Quick-Restart Buttons
+    drawFourStageTimeDial();
+
+    // Sound Toggle Button
+    const sx = W - 36;
+    const sy = 62;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.beginPath();
+    ctx.arc(sx, sy, 21, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2B2D42';
+    ctx.beginPath();
+    ctx.moveTo(sx - 9, sy - 4);
+    ctx.lineTo(sx - 3, sy - 4);
+    ctx.lineTo(sx + 4, sy - 10);
+    ctx.lineTo(sx + 4, sy + 10);
+    ctx.lineTo(sx - 3, sy + 4);
+    ctx.lineTo(sx - 9, sy + 4);
+    ctx.closePath();
+    ctx.fill();
+    if (sfx.muted) {
+      ctx.strokeStyle = '#E63946';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(sx - 10, sy - 10);
+      ctx.lineTo(sx + 10, sy + 10);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#2B2D42';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(sx + 3, sy, 7, -0.7, 0.7);
+      ctx.stroke();
+    }
+
+    // Quick Restart Button
+    if (gameState === 'PLAYING') {
+      const rx = W - 92;
+      const ry = 62;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.beginPath();
+      ctx.arc(rx, ry, 20, 0, Math.PI * 2);
+      ctx.fill();
+      drawReplayArrowIcon(rx, ry, 8.5, '#2B2D42');
+    }
+  }
+
+  function drawReplayArrowIcon(cx, cy, r, color) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0.3, Math.PI * 1.85);
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(cx + r - 2, cy - 10);
+    ctx.lineTo(cx + r + 8, cy - 1);
+    ctx.lineTo(cx + r - 5, cy + 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // =========================================================
+  // End-of-Race Overlays (Funny Early-Finish Fail / Grand Twilight Victory)
+  // =========================================================
+  function drawBigReplayButton(bx, by) {
+    const pulse = 1 + Math.sin(worldTime * 5) * 0.05;
+    ctx.save();
+    ctx.translate(bx, by);
+    ctx.scale(pulse, pulse);
+
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    roundRect(-115, -44 + 6, 230, 88, 44);
+    ctx.fill();
+
+    ctx.fillStyle = '#06D6A0';
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 6;
+    roundRect(-115, -44, 230, 88, 44);
+    ctx.fill();
+    ctx.stroke();
+
+    drawReplayArrowIcon(0, 0, 22, '#FFFFFF');
+    ctx.restore();
+  }
+
+  function drawFailOverlay() {
+    if (stateTimer < 0.5) return;
+    const pop = Math.min(1, (stateTimer - 0.5) * 2.5);
+    const cx = W * 0.5;
+    const cy = H * 0.39;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(pop, pop);
+
+    ctx.fillStyle = 'rgba(255, 250, 240, 0.95)';
+    ctx.strokeStyle = '#FF595E';
+    ctx.lineWidth = 8;
+    roundRect(-240, -115, 480, 225, 32);
+    ctx.fill();
+    ctx.stroke();
+
+    const sampleUnfinished = animals.find(a => !a.finished) || animals[0];
+    ctx.save();
+    ctx.translate(-105, 8);
+    ctx.scale(1.45, 1.45);
+    drawAnimalHead(sampleUnfinished.species, false, true, true);
+    ctx.restore();
+
+    ctx.fillStyle = '#3A86FF';
+    ctx.font = 'bold 48px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('？', -52, -18);
+
+    ctx.strokeStyle = '#ADB5BD';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-18, 12);
+    ctx.lineTo(36, 12);
+    ctx.lineTo(22, 0);
+    ctx.moveTo(36, 12);
+    ctx.lineTo(22, 24);
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(105, 12);
+    ctx.fillStyle = '#FFE0BD';
+    ctx.beginPath();
+    ctx.arc(0, 0, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FF3B5C';
+    ctx.beginPath();
+    ctx.arc(0, -6, 29, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#2B2D42';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(-14, -4); ctx.lineTo(-6, 1); ctx.lineTo(-14, 6);
+    ctx.moveTo(14, -4); ctx.lineTo(6, 1); ctx.lineTo(14, 6);
+    ctx.stroke();
+    ctx.fillStyle = '#4CC9F0';
+    ctx.beginPath();
+    ctx.arc(26, -12, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFD166';
+    ctx.beginPath();
+    ctx.arc(0, 44, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#E63946';
+    ctx.font = 'bold 22px sans-serif';
+    ctx.fillText('1?!', 0, 51);
+    ctx.restore();
+
+    ctx.restore();
+
+    if (stateTimer > 0.9) {
+      drawBigReplayButton(cx, H * 0.77);
+    }
+  }
+
+  function drawWinOverlay() {
+    if (stateTimer < 0.65) return;
+    const pop = Math.min(1, (stateTimer - 0.65) * 2.2);
+    const cx = W * 0.5;
+    const cy = H * 0.39;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(pop, pop);
+
+    ctx.save();
+    ctx.rotate(worldTime * 0.6);
+    for (let i = 0; i < 12; i++) {
+      ctx.rotate(Math.PI / 6);
+      ctx.fillStyle = 'rgba(255, 224, 102, 0.28)';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-22, -190);
+      ctx.lineTo(22, -190);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.fillStyle = 'rgba(42, 30, 88, 0.92)';
+    ctx.strokeStyle = '#FFD166';
+    ctx.lineWidth = 8;
+    roundRect(-250, -120, 500, 235, 36);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFD166';
+    ctx.strokeStyle = '#FF9F1C';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(0, -24, 46, 0, Math.PI);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    roundRect(-10, 20, 20, 26, 4);
+    ctx.fill();
+    roundRect(-34, 42, 68, 14, 6);
+    ctx.fill();
+
+    // Cute Slow-Champion Turtle Emblem on Golden Trophy
+    ctx.fillStyle = '#06D6A0';
+    ctx.beginPath();
+    ctx.arc(0, -8, 18, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(21, -11, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFE066';
+    ctx.beginPath();
+    ctx.moveTo(-34, -28);
+    ctx.lineTo(-38, -64);
+    ctx.lineTo(-14, -44);
+    ctx.lineTo(0, -74);
+    ctx.lineTo(14, -44);
+    ctx.lineTo(38, -64);
+    ctx.lineTo(34, -28);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    for (const s of [-1, 1]) {
+      ctx.fillStyle = '#FFE066';
+      drawStarShape(s * 130, -10 + Math.sin(worldTime * 5 + s) * 8, 5, 34, 15, worldTime * 1.5 * s);
+      ctx.fill();
+      drawStarShape(s * 175, 42 + Math.cos(worldTime * 4 + s) * 6, 5, 20, 9, -worldTime * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+
+    if (stateTimer > 1.3) {
+      drawBigReplayButton(cx, H * 0.77);
+    }
+  }
+
+  // =========================================================
+  // Boot Immediately Into Live Race!
+  // =========================================================
+  window.addEventListener('resize', resize);
+  resize();
+  initRace();
+
+  let lastTime = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
