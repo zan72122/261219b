@@ -1,0 +1,3167 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>はしってくる ひとの まえで エレベーターを しめる</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #fff7e6;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // iPad Pro 2020 横画面比率(1180x820 / 1366x1024)に最適化した基準座標系
+  const W = 1200;
+  const H = 850;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = window.innerWidth;
+    const ch = window.innerHeight;
+    canvas.width = Math.floor(cw * dpr);
+    canvas.height = Math.floor(ch * dpr);
+    viewScale = Math.min(cw / W, ch / H);
+    viewOffsetX = (cw - W * viewScale) * 0.5;
+    viewOffsetY = (ch - H * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // =========================================================
+  // WebAudio 手続き合成サウンド（優しい音のみ・大音量や怖い音なし）
+  // =========================================================
+  let audioCtx = null;
+  let soundMuted = false;
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function playTone(freq, duration, type = 'sine', vol = 0.065, slideTo = null, delay = 0) {
+    if (soundMuted || !audioCtx) return;
+    const now = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1750, now);
+
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (slideTo !== null) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), now + duration);
+    }
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(vol, now + Math.min(0.018, duration * 0.25));
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  }
+
+  const SFX = {
+    closeStep(ratio) {
+      // ボタンを押して扉がガコッと少しずつ閉まる手応えのある優しい音
+      playTone(290 + ratio * 220, 0.085, 'triangle', 0.075, 250 + ratio * 210);
+      playTone(170 + ratio * 80, 0.06, 'sine', 0.045);
+    },
+    openButton() {
+      playTone(430, 0.1, 'sine', 0.065, 560);
+    },
+    floorButton(idx) {
+      const notes = [523.25, 587.33, 659.25, 783.99, 880];
+      playTone(notes[idx % notes.length], 0.14, 'sine', 0.065);
+    },
+    chime() {
+      playTone(659.25, 0.35, 'sine', 0.065, null, 0);
+      playTone(523.25, 0.42, 'sine', 0.055, null, 0.15);
+    },
+    bellButton() {
+      playTone(880, 0.25, 'sine', 0.06, null, 0);
+      playTone(1174.66, 0.3, 'sine', 0.045, null, 0.07);
+    },
+    footstep(proximity) {
+      // 近づくほど少しだけ足音のピッチと存在感が上がる（優しい木の床音）
+      const base = 195 + proximity * 105;
+      playTone(base + Math.random() * 25, 0.055, 'triangle', 0.028 + proximity * 0.03, base * 0.78);
+    },
+    doorShut() {
+      playTone(220, 0.15, 'sine', 0.075, 130);
+    },
+    faceSquish(index) {
+      const f = 390 + index * 70;
+      playTone(f, 0.17, 'sine', 0.068, f * 1.26, index * 0.15);
+    },
+    slipIn() {
+      playTone(340, 0.13, 'triangle', 0.065, 510);
+    },
+    awkwardTick(high) {
+      playTone(high ? 640 : 500, 0.04, 'sine', 0.028);
+    },
+    lookAway() {
+      playTone(315, 0.11, 'sine', 0.042, 245);
+    },
+    sparkle() {
+      playTone(784, 0.14, 'sine', 0.048, null, 0);
+      playTone(987.77, 0.16, 'sine', 0.042, null, 0.05);
+      playTone(1174.66, 0.2, 'sine', 0.038, null, 0.1);
+    },
+    stageChange() {
+      const seq = [523.25, 659.25, 783.99, 1046.5];
+      seq.forEach((n, i) => playTone(n, 0.22, 'sine', 0.048, null, i * 0.08));
+    }
+  };
+
+  // =========================================================
+  // 物量データ：走ってくる人10種、荷物12種、時間帯4+1段階
+  // =========================================================
+  const PERSON_TYPES = [
+    { id: 'kid', h: 0.78, w: 0.85, baseSpeed: 0.185, skin: '#ffd9be', coat: '#ff6b6b', sub: '#ffd93d', hat: 'cap_yellow', hair: '#4a2f23' },
+    { id: 'grandma', h: 0.82, w: 0.92, baseSpeed: 0.165, skin: '#fce0cb', coat: '#a66cff', sub: '#f6d6ff', hat: 'bun_grey', hair: '#d9d9e3' },
+    { id: 'delivery', h: 0.98, w: 0.96, baseSpeed: 0.21, skin: '#f5cba7', coat: '#2eb086', sub: '#eee6ce', hat: 'visor_teal', hair: '#2e221d' },
+    { id: 'doglady', h: 0.95, w: 0.90, baseSpeed: 0.195, skin: '#ffe2cc', coat: '#ff8fab', sub: '#fff0f3', hat: 'beret_red', hair: '#6e3b2b', hasDog: true },
+    { id: 'worker', h: 0.99, w: 0.93, baseSpeed: 0.205, skin: '#f4c9a8', coat: '#4d77ff', sub: '#ffffff', hat: 'glasses', hair: '#25252e' },
+    { id: 'madam', h: 0.97, w: 0.95, baseSpeed: 0.175, skin: '#ffe5d4', coat: '#f473b9', sub: '#ffe6f7', hat: 'wide_hat', hair: '#7c3e29' },
+    { id: 'chef', h: 1.00, w: 1.04, baseSpeed: 0.185, skin: '#f7cfa9', coat: '#ffffff', sub: '#ff5959', hat: 'chef_hat', hair: '#3b2c26' },
+    { id: 'twins', h: 0.74, w: 0.80, baseSpeed: 0.19, skin: '#ffdec7', coat: '#4cc9f0', sub: '#ff99c8', hat: 'ribbon_twin', hair: '#593728', isTwin: true },
+    { id: 'panda', h: 1.04, w: 1.22, baseSpeed: 0.175, skin: '#ffffff', coat: '#ffffff', sub: '#2b2d42', hat: 'panda_ears', hair: '#2b2d42', isPanda: true },
+    { id: 'clown', h: 1.00, w: 0.96, baseSpeed: 0.20, skin: '#fff1e6', coat: '#ffbe0b', sub: '#8338ec', hat: 'cone_hat', hair: '#fb5607' }
+  ];
+
+  // 荷物12種類
+  const LUGGAGE_TYPES = [
+    'bag_stripe',    // 1. リボン付きストライプ百貨店紙袋
+    'gift_box',      // 2. 金リボンの赤いプレゼント箱
+    'baguette_bag',  // 3. フランスパンと野菜のマルシェ袋
+    'cake_box',      // 4. 持ち手付きケーキ箱
+    'teddy',         // 5. クマのぬいぐるみ
+    'balloons',      // 6. カラフル3色風船束
+    'cardboard',     // 7. ガムテープ段ボール箱
+    'bouquet',       // 8. チューリップ花束
+    'robo_box',      // 9. おもちゃのロボット箱
+    'suitcase',      // 10. コロコロ付き水色スーツケース
+    'melon_basket',  // 11. メロン入り果物かご
+    'parfait'        // 12. さくらんぼパフェトレー
+  ];
+
+  // 時間帯段階（1回ごとの結果でサクサク進み、1分以内・3〜4回遊ぶだけで朝→昼→夕方→夜すべてに到達！）
+  const TIME_STAGES = [
+    {
+      id: 0, // (1) 朝の開店直後（明るい爽やかな朝・人が少ない）
+      skyTop: '#8ae3ff', skyBot: '#e8fbff',
+      wallMain: '#fff8ec', wallSide: '#ffeccc', cabinWall: '#fff2db', cabinTrim: '#ffd99e',
+      hallTint: 'rgba(255, 252, 235, 0.08)', lightWarmth: 0.15,
+      runnerMin: 1, runnerMax: 1, luggageMin: 0, luggageMax: 1,
+      speedMul: 0.92, passerRate: 0.45
+    },
+    {
+      id: 1, // (2) 昼の混雑（走ってくる人が増える！）
+      skyTop: '#4cc9f0', skyBot: '#d4f5ff',
+      wallMain: '#fff6e5', wallSide: '#ffe5be', cabinWall: '#ffefd4', cabinTrim: '#ffd18c',
+      hallTint: 'rgba(255, 244, 214, 0.08)', lightWarmth: 0.25,
+      runnerMin: 2, runnerMax: 3, luggageMin: 0, luggageMax: 1,
+      speedMul: 1.0, passerRate: 0.95
+    },
+    {
+      id: 2, // (3) 夕方の帰り道（オレンジ色の夕焼け・荷物を持った人が増える！）
+      skyTop: '#ff7b54', skyBot: '#ffd56b',
+      wallMain: '#ffead8', wallSide: '#ffd0ad', cabinWall: '#ffe4cf', cabinTrim: '#ffb885',
+      hallTint: 'rgba(255, 148, 82, 0.18)', lightWarmth: 0.68,
+      runnerMin: 2, runnerMax: 2, luggageMin: 2, luggageMax: 3,
+      speedMul: 1.04, passerRate: 0.75
+    },
+    {
+      id: 3, // (4) 夜の閉店間近（夜空とシャンデリアの明かり・最後の人が必死に走る！）
+      skyTop: '#312b6b', skyBot: '#6a56a8',
+      wallMain: '#f5ebff', wallSide: '#dfcefa', cabinWall: '#eee3ff', cabinTrim: '#cbb4f0',
+      hallTint: 'rgba(95, 75, 165, 0.16)', lightWarmth: 0.95,
+      runnerMin: 2, runnerMax: 3, luggageMin: 1, luggageMax: 3,
+      speedMul: 1.15, passerRate: 0.4, desperate: true
+    },
+    {
+      id: 4, // (5) 星空ナイトパーティー（ボーナス段階：全員大集合のキラキラ百貨店）
+      skyTop: '#211f54', skyBot: '#553c8b',
+      wallMain: '#fff0f7', wallSide: '#ffd6eb', cabinWall: '#ffe8f4', cabinTrim: '#ffb8dc',
+      hallTint: 'rgba(255, 210, 125, 0.15)', lightWarmth: 1.0,
+      runnerMin: 3, runnerMax: 3, luggageMin: 2, luggageMax: 3,
+      speedMul: 1.12, passerRate: 1.0, desperate: true, carnival: true
+    }
+  ];
+
+  // 扉開口部をワイド＆明るく拡張！開始時から奥の廊下・売り場・走ってくる人がドーンと大きく見える
+  const DOOR_FRAME = { x: 204, y: 124, w: 776, h: 616 };
+
+  // 右の操作パネルをコンパクト化（幅168px）し、扉の動きと人の接近を主役に！
+  const PANEL_RECT = { x: 1006, y: 144, w: 174, h: 580 };
+  const BUTTONS = {
+    closeBig: { x: 1093, y: 492, r: 66 }, // タップしやすい大きな閉ボタン
+    openMed:  { x: 1093, y: 644, r: 38 }, // 開ボタン
+    bell:     { x: 1052, y: 368, r: 22 }, // ベルボタン
+    fan:      { x: 1134, y: 368, r: 22 }, // ファンボタン
+    floors: [
+      { x: 1038, y: 294, r: 19, floor: 0 }, // 靴
+      { x: 1093, y: 294, r: 19, floor: 1 }, // 服
+      { x: 1148, y: 294, r: 19, floor: 2 }, // おもちゃ木馬
+      { x: 1065, y: 238, r: 19, floor: 3 }, // ケーキ
+      { x: 1121, y: 238, r: 19, floor: 4 }  // 屋上観覧車
+    ],
+    mute: { x: 1164, y: 33, r: 22 }
+  };
+
+  // =========================================================
+  // ゲーム状態管理
+  // =========================================================
+  const state = {
+    time: 0,
+    // 開始直後から扉が全開(doorClose=0)で走ってくる人がすぐ大きく見える RUNNING からスタート！
+    phase: 'RUNNING', // OPENING, RUNNING, SHUT_SHOW, AWKWARD_SILENCE, MOVING
+    phaseTimer: 0,
+    roundCount: 0,
+    stageIndex: 0,
+    currentFloor: 0,
+    targetFloor: 1,
+    floorNeedle: 0,
+
+    doorClose: 0.0,       // 0.0: 全開（開始時）, 1.0: 全閉
+    doorTarget: 0.0,      // ボタン押下でガコッと段階的に進む目標値
+    doorStepFlash: 0.0,   // 閉ボタンを押した瞬間の扉エッジ発光＆バウンス
+    doorIdleWobble: 0,
+
+    closeBtnHeld: false,
+    openBtnHeld: false,
+    holdRepeatTimer: 0,
+    closeBtnPulse: 0,
+    openBtnPulse: 0,
+    bellPulse: 0,
+    fanFastTimer: 0,
+    fanAngle: 0,
+    everTappedClose: false,
+    lastInputTime: 0,
+
+    // 走ってくる人たち
+    runners: [],
+    // 閉まった扉の向こうの小窓に張り付いた人たち
+    windowFaces: [],
+    // (a) 閉まった扉の向こうの顔コレクション（上部右の細く明るい帯に大きく並ぶ）
+    shutFaceCollection: [],
+    // (b) 乗り込んできた人との気まずい沈黙コレクション（エレベーター内にどんどん溜まっていく＋上部左帯にも並ぶ）
+    cabinPassengers: [],
+    awkwardSnapCollection: [],
+    // エレベーター内に溜まる荷物（ドラッグ可能）
+    cabinLuggages: [],
+    // 奥の百貨店を横切る買い物客（放置でも世界が動く）
+    passersby: [],
+    // パーティクル
+    particles: [],
+
+    // エレベーター内の飾りギミック状態
+    chandelierAngle: 0,
+    chandelierVel: 0,
+    pictureTilt: 0,
+    vaseTilt: 0,
+    vaseVel: 0,
+    leftTasselPull: 0,
+    leftTasselVel: 0,
+    rightTasselPull: 0,
+    rightTasselVel: 0,
+    mirrorSparkle: 0,
+    carpetBounce: 0,
+    awkwardTickCount: 0,
+    awkwardAtmosphere: 0 // 乗り込んだ人数が増えるほど高まる気まずい空気レベル
+  };
+
+  function pickRandom(arr) {
+    return arr[Math.floor(Math.random() * arr.length)];
+  }
+
+  function pickLuggageList(count) {
+    const list = [];
+    for (let i = 0; i < count; i++) {
+      list.push(LUGGAGE_TYPES[(Math.floor(Math.random() * LUGGAGE_TYPES.length) + i) % LUGGAGE_TYPES.length]);
+    }
+    return list;
+  }
+
+  // 走ってくる人を生成：開始直後から廊下の中腹（dist=0.80）に大きくはっきり見える！
+  function spawnRoundRunners() {
+    const stg = TIME_STAGES[state.stageIndex];
+    const count = stg.runnerMin + Math.floor(Math.random() * (stg.runnerMax - stg.runnerMin + 1));
+
+    // 顔コレクション蓄積変化：閉め出し顔が溜まるほど次の人が少し速く走る（上限付き・常に寛容）
+    const accumulationBoost = 1 + Math.min(state.shutFaceCollection.length * 0.022, 0.30);
+
+    state.runners = [];
+    const usedIds = new Set();
+    for (let i = 0; i < count; i++) {
+      let pType = pickRandom(PERSON_TYPES);
+      if (usedIds.size < PERSON_TYPES.length) {
+        while (usedIds.has(pType.id)) pType = pickRandom(PERSON_TYPES);
+      }
+      usedIds.add(pType.id);
+
+      const lugCount = stg.luggageMin + Math.floor(Math.random() * (stg.luggageMax - stg.luggageMin + 1));
+      // 先頭は dist=0.80（開始瞬間からしっかり大きく見える位置）からスタート！
+      const startDist = 0.80 + i * (0.20 + Math.random() * 0.06);
+      const laneOffset = i === 0 ? 0 : (i % 2 === 1 ? -72 : 74);
+
+      state.runners.push({
+        type: pType,
+        dist: startDist, // 0.80(廊下中奥) -> 0.0(扉目の前ドアップ！)
+        laneX: laneOffset,
+        speed: pType.baseSpeed * stg.speedMul * accumulationBoost,
+        luggages: pickLuggageList(lugCount),
+        stride: Math.random() * Math.PI * 2,
+        stepTimer: 0,
+        panicking: Boolean(stg.desperate),
+        exprSeed: Math.floor(Math.random() * 3)
+      });
+    }
+  }
+
+  function spawnPasserby(initialRandomX = false) {
+    const dir = Math.random() < 0.5 ? 1 : -1;
+    const pType = pickRandom(PERSON_TYPES);
+    const depth = 0.55 + Math.random() * 0.35;
+    state.passersby.push({
+      type: pType,
+      x: initialRandomX ? (250 + Math.random() * 660) : (dir > 0 ? 160 : 1020),
+      dir,
+      depth,
+      speed: (44 + Math.random() * 30) * dir,
+      stride: Math.random() * Math.PI * 2,
+      luggage: Math.random() < 0.6 ? [pickRandom(LUGGAGE_TYPES)] : []
+    });
+  }
+
+  for (let i = 0; i < 4; i++) spawnPasserby(true);
+
+  function addParticle(x, y, kind, color = '#ffd166') {
+    state.particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 95,
+      vy: -30 - Math.random() * 75,
+      life: 1.0,
+      kind,
+      color,
+      size: 6 + Math.random() * 8,
+      rot: Math.random() * Math.PI * 2
+    });
+  }
+
+  // 初回は扉全開ですぐに人が走ってくる場面から開始！
+  spawnRoundRunners();
+
+  // =========================================================
+  // ラウンド進行・連鎖閉め出し・気まずい沈黙の蓄積処理
+  // =========================================================
+  function startOpeningPhase() {
+    state.phase = 'OPENING';
+    state.phaseTimer = 0;
+    state.windowFaces = [];
+    spawnRoundRunners();
+    SFX.chime();
+  }
+
+  function triggerShutOut() {
+    state.phase = 'SHUT_SHOW';
+    state.phaseTimer = 0;
+    state.doorClose = 1.0;
+    state.doorTarget = 1.0;
+    SFX.doorShut();
+
+    // 【連鎖】：先頭1人を閉め出すと、後ろを走っていた人たちも連鎖で間に合わず小窓にズラッと張り付く！
+    state.windowFaces = state.runners.map((r, idx) => {
+      const slotSide = idx % 2 === 0 ? -1 : 1;
+      const offsetX = idx < 2 ? 0 : (idx === 2 ? -22 : 22);
+      const offsetY = idx < 2 ? -6 : 54;
+      return {
+        type: r.type,
+        side: idx === 0 ? -1 : (idx === 1 ? 1 : slotSide),
+        ox: offsetX,
+        oy: offsetY,
+        delay: idx * 0.18,
+        arrived: false,
+        squish: 0,
+        puff: 0,
+        expr: (r.exprSeed + idx) % 3,
+        chained: idx > 0
+      };
+    });
+
+    state.windowFaces.forEach((wf, idx) => {
+      SFX.faceSquish(idx);
+      state.shutFaceCollection.push({
+        type: wf.type,
+        expr: wf.expr,
+        chained: wf.chained,
+        bounce: 1.0
+      });
+      if (state.shutFaceCollection.length > 16) {
+        state.shutFaceCollection.shift();
+      }
+    });
+
+    if (state.windowFaces.length >= 2) {
+      for (let i = 0; i < 10; i++) {
+        addParticle(DOOR_FRAME.x + DOOR_FRAME.w * 0.5 + (Math.random() - 0.5) * 260, 360, 'star', '#ffb703');
+      }
+    }
+    state.runners = [];
+  }
+
+  // エレベーター内の気まずい立ち位置スロット（左右と手前に最大10人までぎゅうぎゅうに溜まっていく！）
+  const CABIN_SLOTS = [
+    { x: 112, y: 745, side: -1 },
+    { x: 912, y: 745, side: 1 },
+    { x: 185, y: 775, side: -1 },
+    { x: 835, y: 775, side: 1 },
+    { x: 74,  y: 795, side: -1 },
+    { x: 952, y: 795, side: 1 },
+    { x: 256, y: 805, side: -1 },
+    { x: 760, y: 805, side: 1 },
+    { x: 146, y: 822, side: -1 },
+    { x: 882, y: 822, side: 1 }
+  ];
+
+  function triggerBoardedAwkward() {
+    state.phase = 'AWKWARD_SILENCE';
+    state.phaseTimer = 0;
+    state.awkwardTickCount = 0;
+    SFX.slipIn();
+
+    // 先頭およびすぐ後ろにいた人も一緒にドヤドヤ乗り込んでくる
+    const boarded = [];
+    state.runners.forEach((r, idx) => {
+      if (idx === 0 || r.dist < 0.25) {
+        boarded.push(r);
+      }
+    });
+    state.runners = [];
+
+    while (state.cabinPassengers.length + boarded.length > CABIN_SLOTS.length) {
+      state.cabinPassengers.shift();
+    }
+
+    boarded.forEach((r) => {
+      const slotIdx = state.cabinPassengers.length % CABIN_SLOTS.length;
+      const slot = CABIN_SLOTS[slotIdx];
+      const lookDir = slot.side; // 外壁側へプイッとそっぽを向く方向
+
+      state.cabinPassengers.push({
+        type: r.type,
+        x: slot.x + (Math.random() * 12 - 6),
+        y: slot.y + (Math.random() * 8 - 4),
+        lookDir,
+        awkwardTurn: 0, // 0: こちらを見る -> 1: プイッとそっぽを向く
+        fidget: Math.random() * Math.PI * 2,
+        sweat: 1.0,
+        shiver: 0.9,
+        eyePeekTimer: 1.5 + Math.random() * 2.5,
+        peeking: 0 // 時々チラッと横目でこちらを見てすぐ逸らす気まずさ演出！
+      });
+
+      // 荷物もエレベーター内の床にどんどん溜まっていく
+      r.luggages.forEach((lug, li) => {
+        if (state.cabinLuggages.length >= 14) {
+          state.cabinLuggages.shift();
+        }
+        state.cabinLuggages.push({
+          kind: lug,
+          x: Math.max(55, Math.min(960, slot.x + (li - 0.5) * 36)),
+          y: Math.min(832, slot.y + 12 + (li % 2) * 12),
+          bounce: 1.0
+        });
+      });
+
+      // 上部左の「気まずい相乗りコレクション帯」にも大きな顔を追加
+      state.awkwardSnapCollection.push({
+        type: r.type,
+        lookDir,
+        bounce: 1.0
+      });
+      if (state.awkwardSnapCollection.length > 14) {
+        state.awkwardSnapCollection.shift();
+      }
+    });
+
+    // 先に乗っていた人たちも新しい人が乗ってくるたび気まずさ倍増で一斉にそっぽ＆汗！
+    state.cabinPassengers.forEach((p, i) => {
+      p.sweat = 1.0;
+      p.shiver = 0.75;
+      p.awkwardTurn = i >= state.cabinPassengers.length - boarded.length ? 0 : 0.4;
+    });
+  }
+
+  function advanceRoundAndMove() {
+    state.phase = 'MOVING';
+    state.phaseTimer = 0;
+    state.roundCount++;
+    state.targetFloor = (state.currentFloor + 1) % 5;
+
+    // 【短時間到達】：1回結果が出るごとに次の時間帯へテンポよく進む！（約40〜50秒で朝→昼→夕方→夜すべて到達）
+    const nextStage = state.roundCount % TIME_STAGES.length;
+    if (nextStage !== state.stageIndex) {
+      state.stageIndex = nextStage;
+      SFX.stageChange();
+    }
+  }
+
+  // =========================================================
+  // タップ＆ドラッグ操作
+  // =========================================================
+  const pointers = new Map();
+
+  function toLogical(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  function dist2(ax, ay, bx, by) {
+    const dx = ax - bx;
+    const dy = ay - by;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function stepCloseDoor(amount = 0.165) {
+    state.everTappedClose = true;
+    state.closeBtnPulse = 1.0;
+    state.doorStepFlash = 1.0;
+
+    if (state.phase === 'OPENING') {
+      state.phase = 'RUNNING';
+    }
+    if (state.phase === 'RUNNING' || state.phase === 'OPENING' || state.phase === 'AWKWARD_SILENCE') {
+      state.doorTarget = Math.min(1.0, Math.max(state.doorTarget, state.doorClose) + amount);
+    }
+    SFX.closeStep(state.doorTarget);
+
+    // 扉の左右エッジにも「ガコッ」と閉まった視覚スパークを出して動きを強調！
+    const halfW = DOOR_FRAME.w * 0.5;
+    const curClose = Math.min(1, state.doorTarget);
+    const leftEdgeX = DOOR_FRAME.x + halfW * curClose;
+    const rightEdgeX = DOOR_FRAME.x + DOOR_FRAME.w - halfW * curClose;
+    addParticle(leftEdgeX, 430 + (Math.random() - 0.5) * 140, 'chevronR', '#ff9f1c');
+    addParticle(rightEdgeX, 430 + (Math.random() - 0.5) * 140, 'chevronL', '#ff9f1c');
+    addParticle(BUTTONS.closeBig.x, BUTTONS.closeBig.y, 'ring', '#ff595e');
+  }
+
+  function pressOpenButton() {
+    state.openBtnPulse = 1.0;
+    if (state.phase === 'RUNNING' || state.phase === 'OPENING') {
+      state.doorTarget = Math.max(0.0, state.doorClose - 0.24);
+    }
+    SFX.openButton();
+  }
+
+  function handlePointerDown(e) {
+    e.preventDefault();
+    ensureAudio();
+    state.lastInputTime = state.time;
+
+    const pt = toLogical(e.clientX, e.clientY);
+    const pInfo = { id: e.pointerId, x: pt.x, y: pt.y, dragTarget: null, dragParam: null };
+
+    // 1. ミュートボタン
+    if (dist2(pt.x, pt.y, BUTTONS.mute.x, BUTTONS.mute.y) <= BUTTONS.mute.r + 10) {
+      soundMuted = !soundMuted;
+      if (!soundMuted) SFX.sparkle();
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+
+    // 2. 大きな「閉」ボタン（余裕のある広い当たり判定）
+    if (dist2(pt.x, pt.y, BUTTONS.closeBig.x, BUTTONS.closeBig.y) <= BUTTONS.closeBig.r + 22) {
+      pInfo.dragTarget = 'closeBtn';
+      state.closeBtnHeld = true;
+      state.holdRepeatTimer = 0.16;
+      stepCloseDoor(0.165);
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+
+    // 3. 「開」ボタン
+    if (dist2(pt.x, pt.y, BUTTONS.openMed.x, BUTTONS.openMed.y) <= BUTTONS.openMed.r + 12) {
+      pInfo.dragTarget = 'openBtn';
+      state.openBtnHeld = true;
+      pressOpenButton();
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+
+    // 4. ベルボタン
+    if (dist2(pt.x, pt.y, BUTTONS.bell.x, BUTTONS.bell.y) <= BUTTONS.bell.r + 8) {
+      state.bellPulse = 1.0;
+      SFX.bellButton();
+      state.cabinPassengers.forEach(p => {
+        p.lookDir *= -1;
+        p.shiver = 1.0;
+        p.sweat = 1.0;
+      });
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+
+    // 5. ファンボタン
+    if (dist2(pt.x, pt.y, BUTTONS.fan.x, BUTTONS.fan.y) <= BUTTONS.fan.r + 8) {
+      state.fanFastTimer = 4.0;
+      SFX.openButton();
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+
+    // 6. 5つのフロア絵ボタン
+    for (let i = 0; i < BUTTONS.floors.length; i++) {
+      const fb = BUTTONS.floors[i];
+      if (dist2(pt.x, pt.y, fb.x, fb.y) <= fb.r + 7) {
+        state.targetFloor = fb.floor;
+        SFX.floorButton(i);
+        addParticle(fb.x, fb.y, 'star', '#ffb703');
+        pointers.set(e.pointerId, pInfo);
+        return;
+      }
+    }
+
+    // 7. 上部の細く明るいコレクション帯タップ反応
+    if (pt.y >= 6 && pt.y <= 64) {
+      if (pt.x >= 14 && pt.x <= 454 && state.awkwardSnapCollection.length > 0) {
+        state.awkwardSnapCollection.forEach(s => { s.bounce = 1.0; s.lookDir *= -1; });
+        SFX.lookAway();
+        pointers.set(e.pointerId, pInfo);
+        return;
+      }
+      if (pt.x >= 654 && pt.x <= 1126 && state.shutFaceCollection.length > 0) {
+        state.shutFaceCollection.forEach(f => { f.bounce = 1.0; });
+        SFX.faceSquish(1);
+        pointers.set(e.pointerId, pInfo);
+        return;
+      }
+    }
+
+    // 8. 天井シャンデリアのドラッグ
+    if (dist2(pt.x, pt.y, 592, 92) <= 64) {
+      pInfo.dragTarget = 'chandelier';
+      SFX.sparkle();
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+
+    // 9. 左右カーテン金タッセルのドラッグ
+    if (dist2(pt.x, pt.y, 188, 255 + state.leftTasselPull) <= 38) {
+      pInfo.dragTarget = 'leftTassel';
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+    if (dist2(pt.x, pt.y, 994, 255 + state.rightTasselPull) <= 38) {
+      pInfo.dragTarget = 'rightTassel';
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+
+    // 10. 左壁の金縁ミラー・絵画・チューリップ花瓶
+    if (pt.x >= 26 && pt.x <= 148 && pt.y >= 195 && pt.y <= 365) {
+      state.mirrorSparkle = 1.0;
+      SFX.sparkle();
+      for (let i = 0; i < 4; i++) addParticle(pt.x, pt.y, 'star', '#4cc9f0');
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+    if (pt.x >= 26 && pt.x <= 148 && pt.y >= 390 && pt.y <= 500) {
+      pInfo.dragTarget = 'picture';
+      SFX.openButton();
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+    if (dist2(pt.x, pt.y, 166, 468) <= 40) {
+      pInfo.dragTarget = 'vase';
+      state.vaseVel += 6;
+      SFX.sparkle();
+      for (let i = 0; i < 5; i++) addParticle(166, 438, 'petal', '#ff758f');
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+
+    // 11. エレベーター内の荷物をドラッグ
+    for (let i = state.cabinLuggages.length - 1; i >= 0; i--) {
+      const lug = state.cabinLuggages[i];
+      if (dist2(pt.x, pt.y, lug.x, lug.y - 16) <= 44) {
+        pInfo.dragTarget = 'luggage';
+        pInfo.dragParam = lug;
+        lug.bounce = 1.0;
+        SFX.openButton();
+        pointers.set(e.pointerId, pInfo);
+        return;
+      }
+    }
+
+    // 12. エレベーター内の気まずい乗客をタップ＆ドラッグ（ビクッとして逆へそっぽを向く）
+    for (let i = state.cabinPassengers.length - 1; i >= 0; i--) {
+      const pax = state.cabinPassengers[i];
+      if (Math.abs(pt.x - pax.x) <= 50 && pt.y >= pax.y - 175 && pt.y <= pax.y + 18) {
+        pInfo.dragTarget = 'passenger';
+        pInfo.dragParam = pax;
+        pax.lookDir *= -1;
+        pax.shiver = 1.0;
+        pax.sweat = 1.0;
+        SFX.lookAway();
+        addParticle(pax.x, pax.y - 145, 'sigh', '#90e0ef');
+        pointers.set(e.pointerId, pInfo);
+        return;
+      }
+    }
+
+    // 13. 閉まった扉の小窓の顔をタップするとぷくーっと膨れる
+    if (state.phase === 'SHUT_SHOW' && pt.x >= DOOR_FRAME.x && pt.x <= DOOR_FRAME.x + DOOR_FRAME.w && pt.y >= 210 && pt.y <= 530) {
+      state.windowFaces.forEach((wf, idx) => {
+        wf.puff = 1.0;
+        SFX.faceSquish(idx);
+      });
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+
+    // 14. エレベーターの扉自体を直接ドラッグして閉めたり開けたりできる
+    if (pt.x >= DOOR_FRAME.x - 16 && pt.x <= DOOR_FRAME.x + DOOR_FRAME.w + 16 &&
+        pt.y >= DOOR_FRAME.y && pt.y <= DOOR_FRAME.y + DOOR_FRAME.h) {
+      pInfo.dragTarget = 'door';
+      pInfo.dragParam = pt.x < DOOR_FRAME.x + DOOR_FRAME.w * 0.5 ? 'left' : 'right';
+      pointers.set(e.pointerId, pInfo);
+      return;
+    }
+
+    // 15. 床の赤カーペットタップ
+    if (pt.y >= 740 && pt.x >= 160 && pt.x <= 990) {
+      state.carpetBounce = 1.0;
+      for (let i = 0; i < 3; i++) addParticle(pt.x, pt.y, 'star', '#ffb703');
+      SFX.openButton();
+    }
+
+    pointers.set(e.pointerId, pInfo);
+  }
+
+  function handlePointerMove(e) {
+    if (!pointers.has(e.pointerId)) return;
+    e.preventDefault();
+    state.lastInputTime = state.time;
+
+    const pInfo = pointers.get(e.pointerId);
+    const pt = toLogical(e.clientX, e.clientY);
+    const dx = pt.x - pInfo.x;
+    pInfo.x = pt.x;
+    pInfo.y = pt.y;
+
+    if (pInfo.dragTarget === 'chandelier') {
+      state.chandelierAngle = Math.max(-0.5, Math.min(0.5, (pt.x - 592) / 150));
+      state.chandelierVel = 0;
+    } else if (pInfo.dragTarget === 'leftTassel') {
+      state.leftTasselPull = Math.max(-20, Math.min(90, pt.y - 255));
+      state.leftTasselVel = 0;
+    } else if (pInfo.dragTarget === 'rightTassel') {
+      state.rightTasselPull = Math.max(-20, Math.min(90, pt.y - 255));
+      state.rightTasselVel = 0;
+    } else if (pInfo.dragTarget === 'picture') {
+      state.pictureTilt = Math.max(-0.35, Math.min(0.35, (pt.y - 445) / 100));
+    } else if (pInfo.dragTarget === 'vase') {
+      state.vaseTilt = Math.max(-0.45, Math.min(0.45, (pt.x - 166) / 85));
+    } else if (pInfo.dragTarget === 'luggage' && pInfo.dragParam) {
+      pInfo.dragParam.x = Math.max(50, Math.min(965, pt.x));
+      pInfo.dragParam.y = Math.max(710, Math.min(835, pt.y));
+    } else if (pInfo.dragTarget === 'passenger' && pInfo.dragParam) {
+      pInfo.dragParam.x = Math.max(68, Math.min(955, pt.x));
+      pInfo.dragParam.y = Math.max(720, Math.min(828, pt.y));
+    } else if (pInfo.dragTarget === 'door') {
+      if (state.phase === 'RUNNING' || state.phase === 'OPENING') {
+        if (state.phase === 'OPENING') state.phase = 'RUNNING';
+        const sign = pInfo.dragParam === 'left' ? 1 : -1;
+        state.doorTarget = Math.max(0, Math.min(1, state.doorTarget + (dx * sign) / (DOOR_FRAME.w * 0.42)));
+        state.doorClose = state.doorTarget;
+      }
+    }
+  }
+
+  function handlePointerUp(e) {
+    if (!pointers.has(e.pointerId)) return;
+    const pInfo = pointers.get(e.pointerId);
+    pointers.delete(e.pointerId);
+
+    let stillClose = false;
+    let stillOpen = false;
+    pointers.forEach(p => {
+      if (p.dragTarget === 'closeBtn') stillClose = true;
+      if (p.dragTarget === 'openBtn') stillOpen = true;
+    });
+    state.closeBtnHeld = stillClose;
+    state.openBtnHeld = stillOpen;
+
+    if (pInfo.dragTarget === 'leftTassel' || pInfo.dragTarget === 'rightTassel') {
+      SFX.openButton();
+    }
+  }
+
+  canvas.addEventListener('pointerdown', handlePointerDown, { passive: false });
+  canvas.addEventListener('pointermove', handlePointerMove, { passive: false });
+  canvas.addEventListener('pointerup', handlePointerUp, { passive: false });
+  canvas.addEventListener('pointercancel', handlePointerUp, { passive: false });
+
+  // =========================================================
+  // メイン更新ループ（放置でも動き続け、扉と距離感の変化を明確に）
+  // =========================================================
+  let lastTimestamp = performance.now();
+
+  function update(dt) {
+    state.time += dt;
+    state.phaseTimer += dt;
+
+    // 各種パルス・フラッシュ減衰
+    state.closeBtnPulse = Math.max(0, state.closeBtnPulse - dt * 4.0);
+    state.openBtnPulse = Math.max(0, state.openBtnPulse - dt * 4.0);
+    state.doorStepFlash = Math.max(0, state.doorStepFlash - dt * 3.8);
+    state.bellPulse = Math.max(0, state.bellPulse - dt * 2.5);
+    state.mirrorSparkle = Math.max(0, state.mirrorSparkle - dt * 1.5);
+    state.carpetBounce = Math.max(0, state.carpetBounce - dt * 3.0);
+
+    // 気まずい空気レベルはエレベーター内に溜まった人数に応じて常時じわじわ蓄積！
+    const targetAtmos = state.phase === 'AWKWARD_SILENCE'
+      ? Math.min(1.0, 0.45 + state.cabinPassengers.length * 0.1)
+      : Math.min(0.65, state.cabinPassengers.length * 0.085);
+    state.awkwardAtmosphere += (targetAtmos - state.awkwardAtmosphere) * Math.min(1, dt * 3.5);
+
+    if (state.fanFastTimer > 0) {
+      state.fanFastTimer = Math.max(0, state.fanFastTimer - dt);
+      state.fanAngle += dt * 16;
+    } else {
+      state.fanAngle += dt * 3.2;
+    }
+
+    // シャンデリア・タッセル・花瓶の物理揺れ（放置でも微かに揺れ続ける）
+    const chanAcc = -14 * state.chandelierAngle - 1.8 * state.chandelierVel;
+    state.chandelierVel += chanAcc * dt;
+    state.chandelierAngle += state.chandelierVel * dt + Math.sin(state.time * 1.2) * 0.0004;
+
+    const ltAcc = -120 * state.leftTasselPull - 7 * state.leftTasselVel;
+    state.leftTasselVel += ltAcc * dt;
+    state.leftTasselPull += state.leftTasselVel * dt;
+
+    const rtAcc = -120 * state.rightTasselPull - 7 * state.rightTasselVel;
+    state.rightTasselVel += rtAcc * dt;
+    state.rightTasselPull += state.rightTasselVel * dt;
+
+    const vaseAcc = -28 * state.vaseTilt - 3.5 * state.vaseVel;
+    state.vaseVel += vaseAcc * dt;
+    state.vaseTilt += state.vaseVel * dt;
+
+    state.shutFaceCollection.forEach(f => { f.bounce = Math.max(0, f.bounce - dt * 2.8); });
+    state.awkwardSnapCollection.forEach(s => { s.bounce = Math.max(0, s.bounce - dt * 2.8); });
+    state.cabinLuggages.forEach(l => { l.bounce = Math.max(0, l.bounce - dt * 3.2); });
+
+    // 奥の百貨店を横切る買い物客（放置でも絶えず動く）
+    const stg = TIME_STAGES[state.stageIndex];
+    if (Math.random() < dt * stg.passerRate && state.passersby.length < 7) {
+      spawnPasserby(false);
+    }
+    for (let i = state.passersby.length - 1; i >= 0; i--) {
+      const p = state.passersby[i];
+      p.x += p.speed * dt;
+      p.stride += Math.abs(p.speed) * dt * 0.14;
+      if (p.x < 120 || p.x > 1060) state.passersby.splice(i, 1);
+    }
+
+    // パーティクル更新
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const pt = state.particles[i];
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      if (pt.kind === 'petal') {
+        pt.vy += 45 * dt;
+        pt.x += Math.sin(state.time * 6 + i) * 25 * dt;
+      } else if (pt.kind === 'chevronR') {
+        pt.vx = 90;
+        pt.vy = 0;
+      } else if (pt.kind === 'chevronL') {
+        pt.vx = -90;
+        pt.vy = 0;
+      }
+      pt.life -= dt * 1.6;
+      if (pt.life <= 0) state.particles.splice(i, 1);
+    }
+
+    // エレベーター内に溜まった乗客たちの気まずい挙動（そっぽ向き＋時々チラ見してすぐ逸らす＋ため息）
+    state.cabinPassengers.forEach((pax) => {
+      pax.shiver = Math.max(0, pax.shiver - dt * 2.2);
+      pax.fidget += dt * 2.3;
+
+      if (state.phase === 'AWKWARD_SILENCE') {
+        if (state.phaseTimer > 0.38) {
+          pax.awkwardTurn = Math.min(1, pax.awkwardTurn + dt * 4.2);
+        }
+      } else {
+        pax.awkwardTurn = Math.min(1, pax.awkwardTurn + dt * 2.0);
+        pax.sweat = Math.max(0.35, pax.sweat - dt * 0.2);
+      }
+
+      // 常駐中も時々チラッと横目で確認してはビクッとして目を逸らす気まずい小芝居
+      pax.eyePeekTimer -= dt;
+      if (pax.eyePeekTimer <= 0) {
+        pax.eyePeekTimer = 2.4 + Math.random() * 3.5;
+        pax.peeking = 0.45;
+      }
+      if (pax.peeking > 0) {
+        pax.peeking = Math.max(0, pax.peeking - dt);
+        if (pax.peeking === 0) {
+          pax.shiver = 0.45;
+        }
+      }
+    });
+
+    // =====================================================
+    // フェーズ別更新
+    // =====================================================
+    if (state.phase === 'OPENING') {
+      state.doorClose = Math.max(0, state.doorClose - dt * 2.4);
+      state.doorTarget = state.doorClose;
+      if (state.doorClose <= 0.02) {
+        state.doorClose = 0;
+        state.doorTarget = 0;
+        state.phase = 'RUNNING';
+        state.phaseTimer = 0;
+      }
+    } else if (state.phase === 'RUNNING') {
+      // 長押し中も「ガコッ、ガコッ」と段階的に扉が閉まる手応え！
+      if (state.closeBtnHeld) {
+        state.holdRepeatTimer -= dt;
+        if (state.holdRepeatTimer <= 0) {
+          state.holdRepeatTimer = 0.145;
+          stepCloseDoor(0.115);
+        }
+      } else if (state.openBtnHeld) {
+        state.doorTarget = Math.max(0.0, state.doorTarget - dt * 0.9);
+      } else {
+        // 手を離すとほんの少しだけ自動ドアが開き戻ろうとする（押し続ける意地悪さの手応え！）
+        state.doorTarget = Math.max(0.0, state.doorTarget - dt * 0.075);
+      }
+
+      // 扉位置が目標値へキビキビ追従（ボタンを押すたび左右から閉まる動きがクッキリ見える）
+      state.doorClose += (state.doorTarget - state.doorClose) * Math.min(1, dt * 18);
+
+      // 放置でも扉が微かに揺れる
+      state.doorIdleWobble = Math.sin(state.time * 3.8) * 0.008 + Math.max(0, Math.sin(state.time * 1.1)) * 0.014;
+
+      // 走ってくる人の接近更新
+      let leadDist = 999;
+      state.runners.forEach((r, idx) => {
+        if (state.doorClose > 0.24 || r.dist < 0.35) {
+          r.panicking = true;
+        }
+        const panicBoost = r.panicking ? 1.14 : 1.0;
+        r.dist -= r.speed * panicBoost * dt;
+        r.stride += dt * (r.panicking ? 19 : 14);
+
+        if (idx === 0) {
+          const proximity = Math.max(0, Math.min(1, 1 - r.dist / 0.8));
+          r.stepTimer += dt * (3.4 + proximity * 2.2);
+          if (r.stepTimer >= 1.0) {
+            r.stepTimer -= 1.0;
+            SFX.footstep(proximity);
+          }
+          leadDist = r.dist;
+        }
+      });
+
+      // 寛容な判定：扉が93%以上閉まれば気持ちよく閉め出し成功！
+      if (state.doorClose >= 0.93 && leadDist > 0.03) {
+        triggerShutOut();
+      } else if (leadDist <= 0.03) {
+        // 目の前ドアップまで到達して滑り込み乗車！→気まずい沈黙へ
+        triggerBoardedAwkward();
+      }
+    } else if (state.phase === 'SHUT_SHOW') {
+      state.doorClose = 1.0;
+      state.windowFaces.forEach(wf => {
+        if (state.phaseTimer >= wf.delay) {
+          wf.arrived = true;
+          wf.squish = Math.min(1, wf.squish + dt * 6.0);
+        }
+        wf.puff = Math.max(0, wf.puff - dt * 2.0);
+      });
+
+      // テンポよく2.4秒見せ場を堪能して次へ（1分以内に全時間帯へ届く軽快さ）
+      if (state.phaseTimer >= 2.45) {
+        advanceRoundAndMove();
+      }
+    } else if (state.phase === 'AWKWARD_SILENCE') {
+      // スーッと扉が開ききって相手が乗り込み、その後扉が閉まって気まずい密室になる
+      if (state.phaseTimer < 0.55) {
+        state.doorClose = Math.max(0, state.doorClose - dt * 2.8);
+      } else if (state.phaseTimer > 0.95) {
+        state.doorClose = Math.min(1.0, state.doorClose + dt * 1.15);
+      }
+
+      if (state.awkwardTickCount === 0 && state.phaseTimer >= 0.42) {
+        state.awkwardTickCount = 1;
+        SFX.lookAway();
+      }
+
+      const tickStep = Math.floor((state.phaseTimer - 0.65) / 0.6);
+      if (state.phaseTimer > 0.65 && tickStep + 1 > state.awkwardTickCount) {
+        state.awkwardTickCount = tickStep + 1;
+        SFX.awkwardTick(tickStep % 2 === 0);
+        if (tickStep === 2 && state.cabinPassengers.length > 0) {
+          state.cabinPassengers.forEach((p, idx) => {
+            if (idx % 2 === 0) p.lookDir *= -1;
+            p.shiver = 0.7;
+          });
+          const pLast = state.cabinPassengers[state.cabinPassengers.length - 1];
+          addParticle(pLast.x, pLast.y - 145, 'sigh', '#90e0ef');
+        }
+      }
+
+      if (state.phaseTimer >= 3.1) {
+        advanceRoundAndMove();
+      }
+    } else if (state.phase === 'MOVING') {
+      state.doorClose = 1.0;
+      const diff = ((state.targetFloor - state.floorNeedle + 5) % 5);
+      state.floorNeedle = (state.floorNeedle + Math.min(diff, dt * 2.4)) % 5;
+
+      // 移動も0.95秒で軽快に到着！すぐに扉が開いて次の人が走ってくる
+      if (state.phaseTimer >= 0.95) {
+        state.currentFloor = state.targetFloor;
+        state.floorNeedle = state.currentFloor;
+        startOpeningPhase();
+      }
+    }
+  }
+
+  // =========================================================
+  // ベクター描画ヘルパー（文字ゼロ・明るい百貨店カラー）
+  // =========================================================
+  function roundRectPath(x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function drawFloorSymbol(floorIdx, cx, cy, r) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    const s = r / 18;
+    ctx.scale(s, s);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (floorIdx === 0) {
+      ctx.fillStyle = '#e63946';
+      ctx.beginPath();
+      ctx.moveTo(-11, 5);
+      ctx.lineTo(-9, -7);
+      ctx.lineTo(-2, -7);
+      ctx.lineTo(2, 1);
+      ctx.quadraticCurveTo(12, 1, 12, 7);
+      ctx.lineTo(-11, 7);
+      ctx.closePath();
+      ctx.fill();
+    } else if (floorIdx === 1) {
+      ctx.fillStyle = '#ff5d8f';
+      ctx.beginPath();
+      ctx.moveTo(-5, -10);
+      ctx.lineTo(5, -10);
+      ctx.lineTo(9, -3);
+      ctx.lineTo(5, -2);
+      ctx.lineTo(10, 10);
+      ctx.lineTo(-10, 10);
+      ctx.lineTo(-5, -2);
+      ctx.lineTo(-9, -3);
+      ctx.closePath();
+      ctx.fill();
+    } else if (floorIdx === 2) {
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, 2, 11, 0.25, Math.PI - 0.25);
+      ctx.stroke();
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.ellipse(0, 2, 7, 4.5, 0, 0, Math.PI * 2);
+      ctx.arc(5, -5, 4, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (floorIdx === 3) {
+      ctx.fillStyle = '#fff1e6';
+      roundRectPath(-9, -3, 18, 12, 3);
+      ctx.fill();
+      ctx.fillStyle = '#ff4d6d';
+      ctx.fillRect(-9, 2, 18, 3);
+      ctx.beginPath();
+      ctx.arc(0, -6, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = '#3a86ff';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, -1, 8.5, 0, Math.PI * 2);
+      ctx.moveTo(-5, 10);
+      ctx.lineTo(0, -1);
+      ctx.lineTo(5, 10);
+      ctx.stroke();
+      ctx.fillStyle = '#ffbe0b';
+      for (let a = 0; a < 4; a++) {
+        const ang = a * Math.PI * 0.5 + state.time * 0.8;
+        ctx.beginPath();
+        ctx.arc(Math.cos(ang) * 8.5, -1 + Math.sin(ang) * 8.5, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  // 荷物12種類
+  function drawLuggage(kind, x, y, scale = 1) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+
+    switch (kind) {
+      case 'bag_stripe': {
+        ctx.strokeStyle = '#b56576';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, -34, 8, Math.PI, 0);
+        ctx.stroke();
+        ctx.fillStyle = '#fff0f3';
+        roundRectPath(-16, -34, 32, 34, 4);
+        ctx.fill();
+        ctx.fillStyle = '#ff758f';
+        ctx.fillRect(-12, -34, 5, 34);
+        ctx.fillRect(-2, -34, 5, 34);
+        ctx.fillRect(8, -34, 5, 34);
+        break;
+      }
+      case 'gift_box': {
+        ctx.fillStyle = '#ef476f';
+        roundRectPath(-18, -32, 36, 32, 4);
+        ctx.fill();
+        ctx.fillStyle = '#ffd166';
+        ctx.fillRect(-4, -32, 8, 32);
+        ctx.fillRect(-18, -19, 36, 7);
+        ctx.beginPath();
+        ctx.ellipse(-6, -35, 7, 4, -0.4, 0, Math.PI * 2);
+        ctx.ellipse(6, -35, 7, 4, 0.4, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'baguette_bag': {
+        ctx.fillStyle = '#e0a96d';
+        ctx.save();
+        ctx.rotate(0.28);
+        roundRectPath(-4, -52, 10, 32, 5);
+        ctx.fill();
+        ctx.restore();
+        ctx.fillStyle = '#52b788';
+        ctx.beginPath();
+        ctx.ellipse(-7, -38, 6, 11, -0.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#dda15e';
+        roundRectPath(-16, -32, 32, 32, 5);
+        ctx.fill();
+        break;
+      }
+      case 'cake_box': {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(-19, 0);
+        ctx.lineTo(-19, -24);
+        ctx.lineTo(-9, -34);
+        ctx.lineTo(9, -34);
+        ctx.lineTo(19, -24);
+        ctx.lineTo(19, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#ffc2d1';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = '#ff8fab';
+        ctx.fillRect(-19, -12, 38, 6);
+        ctx.beginPath();
+        ctx.arc(0, -18, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'teddy': {
+        ctx.fillStyle = '#b07d4f';
+        ctx.beginPath();
+        ctx.arc(-9, -36, 5, 0, Math.PI * 2);
+        ctx.arc(9, -36, 5, 0, Math.PI * 2);
+        ctx.arc(0, -28, 11, 0, Math.PI * 2);
+        ctx.ellipse(0, -12, 13, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f3d5b5';
+        ctx.beginPath();
+        ctx.arc(0, -26, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#2b2d42';
+        ctx.beginPath();
+        ctx.arc(-4, -30, 1.7, 0, Math.PI * 2);
+        ctx.arc(4, -30, 1.7, 0, Math.PI * 2);
+        ctx.arc(0, -27, 2, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'balloons': {
+        const sway = Math.sin(state.time * 3.2 + x) * 4;
+        ctx.strokeStyle = '#adb5bd';
+        ctx.lineWidth = 1.6;
+        [[-11, -56, '#ff595e'], [0, -64, '#ffca3a'], [11, -54, '#4cc9f0']].forEach(([bx, by, col]) => {
+          ctx.beginPath();
+          ctx.moveTo(0, -10);
+          ctx.lineTo(bx + sway, by + 12);
+          ctx.stroke();
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.ellipse(bx + sway, by, 10, 12.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        break;
+      }
+      case 'cardboard': {
+        ctx.fillStyle = '#d4a373';
+        roundRectPath(-20, -30, 40, 30, 3);
+        ctx.fill();
+        ctx.fillStyle = '#b07d4f';
+        ctx.fillRect(-20, -17, 40, 5);
+        ctx.fillStyle = '#faedcd';
+        ctx.fillRect(-5, -30, 10, 12);
+        break;
+      }
+      case 'bouquet': {
+        ctx.fillStyle = '#ffc2d1';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(-16, -28);
+        ctx.lineTo(16, -28);
+        ctx.closePath();
+        ctx.fill();
+        ['#ff4d6d', '#ffd166', '#ff758f', '#c77dff'].forEach((c, i) => {
+          ctx.fillStyle = c;
+          ctx.beginPath();
+          ctx.arc(-10 + i * 6.5, -31 - (i % 2) * 4, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        break;
+      }
+      case 'robo_box': {
+        ctx.fillStyle = '#3a86ff';
+        roundRectPath(-18, -36, 36, 36, 4);
+        ctx.fill();
+        ctx.fillStyle = '#caf0f8';
+        roundRectPath(-12, -30, 24, 20, 3);
+        ctx.fill();
+        ctx.fillStyle = '#ffbe0b';
+        ctx.fillRect(-7, -25, 14, 11);
+        ctx.fillStyle = '#ef233c';
+        ctx.beginPath();
+        ctx.arc(-3, -20, 2, 0, Math.PI * 2);
+        ctx.arc(3, -20, 2, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'suitcase': {
+        ctx.strokeStyle = '#555b6e';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(-6, -48, 12, 14);
+        ctx.fillStyle = '#48cae4';
+        roundRectPath(-17, -36, 34, 33, 6);
+        ctx.fill();
+        ctx.fillStyle = '#0096c7';
+        ctx.fillRect(-11, -32, 4, 25);
+        ctx.fillRect(7, -32, 4, 25);
+        ctx.fillStyle = '#2b2d42';
+        ctx.beginPath();
+        ctx.arc(-11, -1, 3, 0, Math.PI * 2);
+        ctx.arc(11, -1, 3, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'melon_basket': {
+        ctx.fillStyle = '#90be6d';
+        ctx.beginPath();
+        ctx.arc(0, -21, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#e9f5db';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-10, -21);
+        ctx.lineTo(10, -21);
+        ctx.moveTo(0, -32);
+        ctx.lineTo(0, -10);
+        ctx.stroke();
+        ctx.fillStyle = '#bc6c25';
+        ctx.beginPath();
+        ctx.moveTo(-18, -17);
+        ctx.lineTo(18, -17);
+        ctx.lineTo(13, 0);
+        ctx.lineTo(-13, 0);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'parfait': {
+        ctx.fillStyle = '#adb5bd';
+        ctx.fillRect(-19, -4, 38, 4);
+        ctx.fillStyle = '#e0fbfc';
+        ctx.beginPath();
+        ctx.moveTo(-10, -4);
+        ctx.lineTo(-14, -24);
+        ctx.lineTo(14, -24);
+        ctx.lineTo(10, -4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#ff99c8';
+        ctx.beginPath();
+        ctx.arc(0, -26, 11, Math.PI, 0);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, -33, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ef233c';
+        ctx.beginPath();
+        ctx.arc(0, -41, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
+  // キャラクター頭部＆表情描画（コレクション帯でも大きくはっきり読める造形）
+  function drawHead(pType, cx, cy, radius, opts = {}) {
+    const lookX = (opts.lookX || 0) * radius * 0.25;
+    const lookY = (opts.lookY || 0) * radius * 0.16;
+    const squish = opts.squish || 0;
+    const puff = opts.puff || 0;
+    const expr = opts.expr || 'normal';
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1 + squish * 0.15 + puff * 0.1, 1 - squish * 0.08);
+
+    if (pType.isPanda) {
+      ctx.fillStyle = '#2b2d42';
+      ctx.beginPath();
+      ctx.arc(-radius * 0.78, -radius * 0.75, radius * 0.36, 0, Math.PI * 2);
+      ctx.arc(radius * 0.78, -radius * 0.75, radius * 0.36, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = pType.hair;
+      ctx.beginPath();
+      ctx.arc(0, -radius * 0.08, radius * 1.05, Math.PI * 0.9, Math.PI * 2.1);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = pType.skin;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(90, 55, 40, 0.22)';
+    ctx.lineWidth = Math.max(1.2, radius * 0.06);
+    ctx.stroke();
+
+    // ほっぺ
+    ctx.fillStyle = 'rgba(255, 105, 135, 0.45)';
+    const cheekR = radius * (0.22 + squish * 0.1 + puff * 0.14);
+    ctx.beginPath();
+    ctx.arc(-radius * 0.52 + lookX * 0.5, radius * 0.22, cheekR, 0, Math.PI * 2);
+    ctx.arc(radius * 0.52 + lookX * 0.5, radius * 0.22, cheekR, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (pType.isPanda) {
+      ctx.fillStyle = '#2b2d42';
+      ctx.beginPath();
+      ctx.ellipse(-radius * 0.36 + lookX * 0.5, -radius * 0.05, radius * 0.24, radius * 0.3, -0.2, 0, Math.PI * 2);
+      ctx.ellipse(radius * 0.36 + lookX * 0.5, -radius * 0.05, radius * 0.24, radius * 0.3, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = pType.hair;
+      ctx.beginPath();
+      ctx.arc(0, -radius * 0.18, radius * 0.98, Math.PI * 1.08, Math.PI * 1.92);
+      ctx.fill();
+    }
+
+    const eyeY = -radius * 0.05 + lookY;
+    const eyeLX = -radius * 0.34 + lookX;
+    const eyeRX = radius * 0.34 + lookX;
+
+    if (expr === 'awkward') {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.ellipse(eyeLX, eyeY, radius * 0.20, radius * 0.17, 0, 0, Math.PI * 2);
+      ctx.ellipse(eyeRX, eyeY, radius * 0.20, radius * 0.17, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#1d1e2c';
+      const pupilShift = (opts.lookX || 1) * radius * 0.095;
+      ctx.beginPath();
+      ctx.arc(eyeLX + pupilShift, eyeY - radius * 0.02, radius * 0.095, 0, Math.PI * 2);
+      ctx.arc(eyeRX + pupilShift, eyeY - radius * 0.02, radius * 0.095, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#3a2d28';
+      ctx.lineWidth = Math.max(1.8, radius * 0.085);
+      ctx.beginPath();
+      ctx.moveTo(eyeLX - radius * 0.15, eyeY - radius * 0.22);
+      ctx.lineTo(eyeLX + radius * 0.15, eyeY - radius * 0.29);
+      ctx.moveTo(eyeRX - radius * 0.15, eyeY - radius * 0.29);
+      ctx.lineTo(eyeRX + radius * 0.15, eyeY - radius * 0.22);
+      ctx.stroke();
+
+      // むずむず気まずい波線口
+      ctx.beginPath();
+      ctx.moveTo(-radius * 0.20 + lookX, radius * 0.38);
+      ctx.quadraticCurveTo(lookX, radius * 0.32, radius * 0.22 + lookX, radius * 0.38);
+      ctx.stroke();
+    } else if (expr === 'shut0' || expr === 'shut1' || expr === 'shut2') {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(eyeLX, eyeY, radius * 0.22, 0, Math.PI * 2);
+      ctx.arc(eyeRX, eyeY, radius * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#1d1e2c';
+      ctx.beginPath();
+      ctx.arc(eyeLX, eyeY, radius * 0.115, 0, Math.PI * 2);
+      ctx.arc(eyeRX, eyeY, radius * 0.115, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#3a2d28';
+      ctx.lineWidth = Math.max(2, radius * 0.095);
+      if (expr === 'shut0') {
+        ctx.beginPath();
+        ctx.moveTo(eyeLX - radius * 0.16, eyeY - radius * 0.32);
+        ctx.lineTo(eyeLX + radius * 0.16, eyeY - radius * 0.20);
+        ctx.moveTo(eyeRX + radius * 0.16, eyeY - radius * 0.32);
+        ctx.lineTo(eyeRX - radius * 0.16, eyeY - radius * 0.20);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, radius * 0.50, radius * 0.23, Math.PI * 1.15, Math.PI * 1.85);
+        ctx.stroke();
+      } else if (expr === 'shut1') {
+        ctx.fillStyle = '#e76f51';
+        ctx.beginPath();
+        ctx.ellipse(0, radius * 0.40, radius * 0.19, radius * 0.23, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = pType.skin;
+        ctx.fillRect(eyeLX - radius * 0.23, eyeY - radius * 0.23, radius * 0.46, radius * 0.19);
+        ctx.fillRect(eyeRX - radius * 0.23, eyeY - radius * 0.23, radius * 0.46, radius * 0.19);
+        ctx.beginPath();
+        ctx.moveTo(-radius * 0.23, radius * 0.38);
+        ctx.quadraticCurveTo(0, radius * 0.27, radius * 0.23, radius * 0.38);
+        ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = pType.isPanda ? '#ffffff' : '#1d1e2c';
+      ctx.beginPath();
+      ctx.arc(eyeLX, eyeY, radius * 0.115, 0, Math.PI * 2);
+      ctx.arc(eyeRX, eyeY, radius * 0.115, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (expr === 'run') {
+        ctx.fillStyle = '#ff595e';
+        ctx.beginPath();
+        ctx.ellipse(lookX, radius * 0.38, radius * 0.19, radius * 0.16, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = '#3a2d28';
+        ctx.lineWidth = Math.max(1.8, radius * 0.08);
+        ctx.beginPath();
+        ctx.arc(lookX, radius * 0.28, radius * 0.2, 0.2, Math.PI - 0.2);
+        ctx.stroke();
+      }
+    }
+
+    if (pType.hat === 'glasses' || pType.id === 'grandma') {
+      ctx.strokeStyle = '#495057';
+      ctx.lineWidth = Math.max(1.5, radius * 0.07);
+      ctx.beginPath();
+      ctx.arc(eyeLX, eyeY, radius * 0.24, 0, Math.PI * 2);
+      ctx.arc(eyeRX, eyeY, radius * 0.24, 0, Math.PI * 2);
+      ctx.moveTo(eyeLX + radius * 0.24, eyeY);
+      ctx.lineTo(eyeRX - radius * 0.24, eyeY);
+      ctx.stroke();
+    }
+
+    if (pType.hat === 'cap_yellow') {
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath();
+      ctx.arc(0, -radius * 0.38, radius * 0.96, Math.PI, 0);
+      ctx.fill();
+      ctx.fillRect(-radius * 1.05, -radius * 0.44, radius * 2.1, radius * 0.18);
+    } else if (pType.hat === 'bun_grey') {
+      ctx.fillStyle = '#d9d9e3';
+      ctx.beginPath();
+      ctx.arc(0, -radius * 1.08, radius * 0.42, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (pType.hat === 'visor_teal') {
+      ctx.fillStyle = '#118ab2';
+      ctx.beginPath();
+      ctx.arc(0, -radius * 0.4, radius * 0.95, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = '#073b4c';
+      ctx.fillRect(-radius * 0.9, -radius * 0.45, radius * 1.95, radius * 0.16);
+    } else if (pType.hat === 'beret_red') {
+      ctx.fillStyle = '#e63946';
+      ctx.beginPath();
+      ctx.ellipse(radius * 0.1, -radius * 0.88, radius * 1.05, radius * 0.42, 0.12, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (pType.hat === 'wide_hat') {
+      ctx.fillStyle = '#ff85a1';
+      ctx.beginPath();
+      ctx.ellipse(0, -radius * 0.78, radius * 1.5, radius * 0.34, -0.06, 0, Math.PI * 2);
+      ctx.arc(0, -radius * 0.82, radius * 0.78, Math.PI, 0);
+      ctx.fill();
+    } else if (pType.hat === 'chef_hat') {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-radius * 0.72, -radius * 1.15, radius * 1.44, radius * 0.5);
+      ctx.beginPath();
+      ctx.arc(-radius * 0.42, -radius * 1.32, radius * 0.42, 0, Math.PI * 2);
+      ctx.arc(0, -radius * 1.46, radius * 0.48, 0, Math.PI * 2);
+      ctx.arc(radius * 0.42, -radius * 1.32, radius * 0.42, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (pType.hat === 'ribbon_twin') {
+      ctx.fillStyle = '#ff4d6d';
+      ctx.beginPath();
+      ctx.arc(-radius * 0.65, -radius * 0.85, radius * 0.25, 0, Math.PI * 2);
+      ctx.arc(-radius * 0.25, -radius * 0.92, radius * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (pType.hat === 'cone_hat') {
+      ctx.fillStyle = '#8338ec';
+      ctx.beginPath();
+      ctx.moveTo(-radius * 0.65, -radius * 0.72);
+      ctx.lineTo(radius * 0.65, -radius * 0.72);
+      ctx.lineTo(0, -radius * 1.82);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#ffbe0b';
+      ctx.beginPath();
+      ctx.arc(0, -radius * 1.85, radius * 0.24, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  // 全身キャラクター描画
+  function drawPersonFull(pType, x, footY, scale, opts = {}) {
+    const stride = opts.stride || 0;
+    const running = Boolean(opts.running);
+    const panicking = Boolean(opts.panicking);
+    const lookX = opts.lookX || 0;
+    const luggages = opts.luggages || [];
+    const expr = opts.expr || (running ? 'run' : 'normal');
+
+    ctx.save();
+    ctx.translate(x, footY);
+    ctx.scale(scale, scale);
+
+    const units = pType.isTwin ? [-28, 28] : [0];
+    units.forEach((ux, uIdx) => {
+      ctx.save();
+      ctx.translate(ux, 0);
+      const bob = running ? Math.abs(Math.sin(stride + uIdx)) * -13 : Math.sin(stride * 0.5) * 2;
+      const bodyH = 90 * pType.h;
+      const bodyW = 56 * pType.w;
+      const legSwing = running ? Math.sin(stride + uIdx) * 19 : 0;
+
+      // 足元のくっきりした影（床のどの位置を走っているか距離感が一目で伝わる！）
+      ctx.fillStyle = 'rgba(75, 45, 30, 0.22)';
+      ctx.beginPath();
+      ctx.ellipse(0, 2, bodyW * 0.7, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 足
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = '#3d405b';
+      ctx.lineWidth = 12.5;
+      ctx.beginPath();
+      ctx.moveTo(-12, -32 + bob);
+      ctx.lineTo(-15 - legSwing * 0.3, -4 + Math.max(0, legSwing * 0.65));
+      ctx.moveTo(12, -32 + bob);
+      ctx.lineTo(15 + legSwing * 0.3, -4 + Math.max(0, -legSwing * 0.65));
+      ctx.stroke();
+
+      // 胴体
+      ctx.fillStyle = uIdx === 1 ? pType.sub : pType.coat;
+      roundRectPath(-bodyW * 0.5, -30 - bodyH + bob, bodyW, bodyH, 22);
+      ctx.fill();
+
+      ctx.fillStyle = pType.sub;
+      if (pType.id === 'worker') {
+        ctx.fillStyle = '#e63946';
+        ctx.beginPath();
+        ctx.moveTo(0, -24 - bodyH + bob);
+        ctx.lineTo(-6, -bodyH * 0.45 + bob);
+        ctx.lineTo(0, -bodyH * 0.35 + bob);
+        ctx.lineTo(6, -bodyH * 0.45 + bob);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(0, -24 - bodyH + bob, bodyW * 0.24, 0, Math.PI);
+        ctx.fill();
+      }
+
+      // 腕（焦っている時は「待って〜！」と手を高く大きく振る）
+      const armSwing = running ? Math.cos(stride + uIdx) * 25 : 0;
+      ctx.strokeStyle = uIdx === 1 ? pType.sub : pType.coat;
+      ctx.lineWidth = 11.5;
+      ctx.beginPath();
+      if (panicking) {
+        ctx.moveTo(-bodyW * 0.46, -15 - bodyH * 0.78 + bob);
+        ctx.lineTo(-bodyW * 0.88, -50 - bodyH * 0.98 + bob + armSwing * 0.65);
+        ctx.moveTo(bodyW * 0.46, -15 - bodyH * 0.78 + bob);
+        ctx.lineTo(bodyW * 0.88, -50 - bodyH * 0.98 + bob - armSwing * 0.65);
+      } else {
+        ctx.moveTo(-bodyW * 0.45, -15 - bodyH * 0.75 + bob);
+        ctx.lineTo(-bodyW * 0.68, -15 - bodyH * 0.35 + bob + armSwing * 0.5);
+        ctx.moveTo(bodyW * 0.45, -15 - bodyH * 0.75 + bob);
+        ctx.lineTo(bodyW * 0.68, -15 - bodyH * 0.35 + bob - armSwing * 0.5);
+      }
+      ctx.stroke();
+
+      if (uIdx === 0 && luggages.length > 0) {
+        luggages.forEach((lug, li) => {
+          const lx = li % 2 === 0 ? -bodyW * 0.74 : bodyW * 0.74;
+          const ly = -12 - bodyH * 0.25 + bob + (li >= 2 ? -24 : 0);
+          drawLuggage(lug, lx, ly, 0.80);
+        });
+      }
+
+      const headR = 32 * (pType.isPanda ? 1.16 : 1.0);
+      drawHead(pType, 0, -34 - bodyH - headR * 0.72 + bob, headR, {
+        lookX,
+        expr
+      });
+
+      if (panicking || opts.sweat) {
+        ctx.fillStyle = '#48cae4';
+        const sy = -46 - bodyH - headR + bob + Math.sin(state.time * 12) * 4;
+        ctx.beginPath();
+        ctx.ellipse(headR * 1.15, sy, 5.5, 9, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+
+    // 犬連れのコーギー
+    if (pType.hasDog) {
+      const dogBob = running ? Math.abs(Math.cos(stride * 1.3)) * -8 : 0;
+      ctx.strokeStyle = '#e63946';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(26, -68);
+      ctx.quadraticCurveTo(45, -45, 58, -32 + dogBob);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.translate(64, dogBob);
+      ctx.fillStyle = '#f4a261';
+      roundRectPath(-20, -30, 38, 20, 10);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      roundRectPath(-14, -22, 24, 12, 6);
+      ctx.fill();
+      ctx.fillStyle = '#f4a261';
+      ctx.beginPath();
+      ctx.arc(14, -32, 13, 0, Math.PI * 2);
+      ctx.moveTo(5, -41);
+      ctx.lineTo(9, -54);
+      ctx.lineTo(15, -42);
+      ctx.moveTo(16, -42);
+      ctx.lineTo(23, -54);
+      ctx.lineTo(25, -39);
+      ctx.fill();
+      ctx.fillStyle = '#1d1e2c';
+      ctx.beginPath();
+      ctx.arc(11, -33, 2.2, 0, Math.PI * 2);
+      ctx.arc(19, -33, 2.2, 0, Math.PI * 2);
+      ctx.arc(24, -29, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#f4a261';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(-12, -11);
+      ctx.lineTo(-14, -1);
+      ctx.moveTo(10, -11);
+      ctx.lineTo(12, -1);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 明るい百貨店の奥行きある廊下・売り場14アイテム・大きく迫ってくるランナー描画
+  // =========================================================
+  function drawDepartmentStoreHall() {
+    const fx = DOOR_FRAME.x;
+    const fy = DOOR_FRAME.y;
+    const fw = DOOR_FRAME.w;
+    const fh = DOOR_FRAME.h;
+    const cxMid = fx + fw * 0.5;
+    const stg = TIME_STAGES[state.stageIndex];
+
+    // 奥行きを強く出すための1点透視図法ボックス（奥の壁＆左右に広がるショーウィンドウ側壁＆長い廊下床）
+    const backX = fx + 150;
+    const backW = fw - 300; // 476
+    const backTopY = fy + 92;
+    const floorHorizonY = fy + 318; // 床の奥ラインを高めにし、手前までの床を長く(300px以上)見せて距離感を強調！
+    const hallBotY = fy + fh;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(fx, fy, fw, fh);
+    ctx.clip();
+
+    // 1. 天井面（手前から奥へ続く明るい吹き抜け天井とダウンライト列）
+    const ceilGrad = ctx.createLinearGradient(0, fy, 0, backTopY);
+    ceilGrad.addColorStop(0, '#fffdf7');
+    ceilGrad.addColorStop(1, stg.wallMain);
+    ctx.fillStyle = ceilGrad;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.lineTo(fx + fw, fy);
+    ctx.lineTo(backX + backW, backTopY);
+    ctx.lineTo(backX, backTopY);
+    ctx.closePath();
+    ctx.fill();
+
+    // 天井の奥行きパース線＆埋め込みライト
+    ctx.strokeStyle = '#ecd5b4';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.lineTo(backX, backTopY);
+    ctx.moveTo(fx + fw, fy);
+    ctx.lineTo(backX + backW, backTopY);
+    ctx.stroke();
+    [0.25, 0.62].forEach(t => {
+      const ly = fy + t * (backTopY - fy);
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath();
+      ctx.ellipse(cxMid - 120 * (1 - t * 0.4), ly, 22 * (1 - t * 0.3), 7, 0, 0, Math.PI * 2);
+      ctx.ellipse(cxMid + 120 * (1 - t * 0.4), ly, 22 * (1 - t * 0.3), 7, 0, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // 2. 奥のパノラマ大窓と時間帯の空（朝→昼→夕方→夜→星夜がパッと見てわかる！）
+    const skyGrad = ctx.createLinearGradient(0, backTopY, 0, backTopY + 135);
+    skyGrad.addColorStop(0, stg.skyTop);
+    skyGrad.addColorStop(1, stg.skyBot);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(backX, backTopY, backW, 135);
+
+    if (state.stageIndex === 0) {
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath();
+      ctx.arc(backX + 370, backTopY + 58, 26, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (state.stageIndex === 1) {
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath();
+      ctx.arc(backX + 350, backTopY + 42, 30, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.88)';
+      ctx.beginPath();
+      ctx.arc(backX + 120, backTopY + 52, 16, 0, Math.PI * 2);
+      ctx.arc(backX + 140, backTopY + 46, 21, 0, Math.PI * 2);
+      ctx.arc(backX + 162, backTopY + 53, 15, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (state.stageIndex === 2) {
+      ctx.fillStyle = '#ff4d6d';
+      ctx.beginPath();
+      ctx.arc(backX + 365, backTopY + 86, 34, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#ffe66d';
+      ctx.beginPath();
+      ctx.arc(backX + 370, backTopY + 48, 23, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = stg.skyTop;
+      ctx.beginPath();
+      ctx.arc(backX + 380, backTopY + 42, 20, 0, Math.PI * 2);
+      ctx.fill();
+      for (let s = 0; s < 14; s++) {
+        const sx = backX + 35 + (s * 33) % 410;
+        const sy = backTopY + 18 + (s * 21) % 75;
+        const tw = 1.6 + Math.sin(state.time * 4 + s) * 1.2;
+        ctx.fillStyle = '#fff9c4';
+        ctx.beginPath();
+        ctx.arc(sx, sy, Math.max(0.6, tw), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 奥の百貨店アーチ窓壁
+    ctx.fillStyle = stg.wallMain;
+    ctx.fillRect(backX, backTopY + 112, backW, floorHorizonY - (backTopY + 112));
+    ctx.strokeStyle = '#e6c594';
+    ctx.lineWidth = 6;
+    for (let a = 0; a < 3; a++) {
+      ctx.strokeRect(backX + 26 + a * 148, backTopY + 10, 128, 102);
+    }
+
+    // 3. 左右の奥行き側壁（百貨店の明るいショーウィンドウ壁が手前へ広がる！）
+    ctx.fillStyle = stg.wallSide;
+    // 左側壁
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.lineTo(backX, backTopY);
+    ctx.lineTo(backX, floorHorizonY);
+    ctx.lineTo(fx, hallBotY);
+    ctx.closePath();
+    ctx.fill();
+    // 右側壁
+    ctx.beginPath();
+    ctx.moveTo(fx + fw, fy);
+    ctx.lineTo(backX + backW, backTopY);
+    ctx.lineTo(backX + backW, floorHorizonY);
+    ctx.lineTo(fx + fw, hallBotY);
+    ctx.closePath();
+    ctx.fill();
+
+    // 左右側壁の明るいショーウィンドウ枠（奥行きがはっきり読める台形ガラス窓）
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.strokeStyle = '#e0b379';
+    ctx.lineWidth = 4;
+    // 左ショーウィンドウ
+    ctx.beginPath();
+    ctx.moveTo(fx + 18, fy + 160);
+    ctx.lineTo(backX - 18, backTopY + 75);
+    ctx.lineTo(backX - 18, floorHorizonY - 22);
+    ctx.lineTo(fx + 18, hallBotY - 115);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // 右ショーウィンドウ
+    ctx.beginPath();
+    ctx.moveTo(fx + fw - 18, fy + 160);
+    ctx.lineTo(backX + backW + 18, backTopY + 75);
+    ctx.lineTo(backX + backW + 18, floorHorizonY - 22);
+    ctx.lineTo(fx + fw - 18, hallBotY - 115);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // 4. 大理石パースペクティブ廊下床（奥から手前までくっきり続く明るいタイルと赤い花道！）
+    const floorGrad = ctx.createLinearGradient(0, floorHorizonY, 0, hallBotY);
+    floorGrad.addColorStop(0, '#fff9ef');
+    floorGrad.addColorStop(1, '#f9e5c8');
+    ctx.fillStyle = floorGrad;
+    ctx.beginPath();
+    ctx.moveTo(backX, floorHorizonY);
+    ctx.lineTo(backX + backW, floorHorizonY);
+    ctx.lineTo(fx + fw, hallBotY);
+    ctx.lineTo(fx, hallBotY);
+    ctx.closePath();
+    ctx.fill();
+
+    // 遠近法チェッカータイル（人の足元位置と近づくスピード感が一目でわかる！）
+    const floorH = hallBotY - floorHorizonY;
+    ctx.fillStyle = 'rgba(232, 196, 150, 0.42)';
+    for (let row = 0; row < 8; row++) {
+      const t0 = Math.pow(row / 8, 1.45);
+      const t1 = Math.pow((row + 1) / 8, 1.45);
+      const y0 = floorHorizonY + t0 * floorH;
+      const y1 = floorHorizonY + t1 * floorH;
+      const span0 = backW + t0 * (fw - backW);
+      const span1 = backW + t1 * (fw - backW);
+      for (let col = 0; col < 8; col++) {
+        if ((row + col) % 2 === 0) {
+          const x0L = cxMid - span0 * 0.5 + (col / 8) * span0;
+          const x0R = cxMid - span0 * 0.5 + ((col + 1) / 8) * span0;
+          const x1R = cxMid - span1 * 0.5 + ((col + 1) / 8) * span1;
+          const x1L = cxMid - span1 * 0.5 + (col / 8) * span1;
+          ctx.beginPath();
+          ctx.moveTo(x0L, y0);
+          ctx.lineTo(x0R, y0);
+          ctx.lineTo(x1R, y1);
+          ctx.lineTo(x1L, y1);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+    }
+
+    // 中央の明るいコーラルレッド花道カーペット（距離目盛りライン入りで近づく距離感が抜群！）
+    ctx.fillStyle = '#ef476f';
+    ctx.beginPath();
+    ctx.moveTo(cxMid - 64, floorHorizonY);
+    ctx.lineTo(cxMid + 64, floorHorizonY);
+    ctx.lineTo(cxMid + 245, hallBotY);
+    ctx.lineTo(cxMid - 245, hallBotY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#ffd166';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // カーペット上のゴールド横ステップライン（人が1本ずつ越えて手前へ迫ってくるのがはっきり見える！）
+    ctx.strokeStyle = 'rgba(255, 230, 140, 0.55)';
+    ctx.lineWidth = 3;
+    for (let m = 1; m <= 6; m++) {
+      const mt = Math.pow(m / 7, 1.45);
+      const my = floorHorizonY + mt * floorH;
+      const halfSpan = 60 + mt * 176;
+      ctx.beginPath();
+      ctx.moveTo(cxMid - halfSpan, my);
+      ctx.lineTo(cxMid + halfSpan, my);
+      ctx.stroke();
+    }
+
+    // --- 百貨店の売り場の物 14個を奥・中段・手前サイドに立体配置 ---
+    // (1) 天井のカラフル三角ガーランド旗
+    const flagColors = ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#ff85a1'];
+    ctx.strokeStyle = '#e0a96d';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(fx + 40, fy + 45);
+    ctx.quadraticCurveTo(cxMid, fy + 108, fx + fw - 40, fy + 45);
+    ctx.stroke();
+    for (let i = 0; i < 13; i++) {
+      const t = (i + 0.5) / 13;
+      const gx = fx + 40 + t * (fw - 80);
+      const gy = fy + 45 + 4 * t * (1 - t) * 63;
+      ctx.fillStyle = flagColors[i % flagColors.length];
+      ctx.beginPath();
+      ctx.moveTo(gx - 12, gy);
+      ctx.lineTo(gx + 12, gy);
+      ctx.lineTo(gx, gy + 22);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // (2) 振り子が常時動く柱時計（奥中央）
+    ctx.fillStyle = '#9c6644';
+    roundRectPath(cxMid - 18, floorHorizonY - 122, 36, 122, 6);
+    ctx.fill();
+    ctx.fillStyle = '#fffdf5';
+    ctx.beginPath();
+    ctx.arc(cxMid, floorHorizonY - 98, 13, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#3d2b1f';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cxMid, floorHorizonY - 98);
+    ctx.lineTo(cxMid + Math.cos(state.time) * 9, floorHorizonY - 98 + Math.sin(state.time) * 9);
+    ctx.stroke();
+    const pendX = cxMid + Math.sin(state.time * 3.4) * 6;
+    ctx.strokeStyle = '#ffd166';
+    ctx.beginPath();
+    ctx.moveTo(cxMid, floorHorizonY - 75);
+    ctx.lineTo(pendX, floorHorizonY - 40);
+    ctx.stroke();
+    ctx.fillStyle = '#ffd166';
+    ctx.beginPath();
+    ctx.arc(pendX, floorHorizonY - 38, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // (3) 左手前ショーウィンドウ：赤いドレスのマネキントルソー（大きく見やすい）
+    ctx.strokeStyle = '#8d99ae';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(fx + 62, fy + 485);
+    ctx.lineTo(fx + 62, fy + 365);
+    ctx.stroke();
+    ctx.fillStyle = '#ff4d6d';
+    ctx.beginPath();
+    ctx.moveTo(fx + 48, fy + 368);
+    ctx.lineTo(fx + 76, fy + 368);
+    ctx.lineTo(fx + 69, fy + 398);
+    ctx.lineTo(fx + 92, fy + 455);
+    ctx.lineTo(fx + 32, fy + 455);
+    ctx.lineTo(fx + 55, fy + 398);
+    ctx.closePath();
+    ctx.fill();
+
+    // (4) 左中段：帽子スタンド（シルクハット＆リボン帽）
+    ctx.strokeStyle = '#b08968';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(fx + 118, fy + 425);
+    ctx.lineTo(fx + 118, fy + 345);
+    ctx.moveTo(fx + 118, fy + 368);
+    ctx.lineTo(fx + 138, fy + 356);
+    ctx.stroke();
+    ctx.fillStyle = '#4361ee';
+    ctx.fillRect(fx + 104, fy + 326, 28, 18);
+    ctx.fillRect(fx + 98, fy + 342, 40, 4);
+    ctx.fillStyle = '#ff85a1';
+    ctx.beginPath();
+    ctx.ellipse(fx + 140, fy + 354, 15, 5.5, 0.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // (5) 左奥寄り：ガラスショーケースのホールケーキ＆タルト
+    ctx.fillStyle = '#e6b88a';
+    ctx.fillRect(backX + 18, floorHorizonY - 34, 88, 34);
+    ctx.fillStyle = 'rgba(215, 248, 255, 0.78)';
+    ctx.fillRect(backX + 20, floorHorizonY - 64, 84, 30);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(backX + 20, floorHorizonY - 64, 84, 30);
+    ctx.fillStyle = '#fff1e6';
+    ctx.fillRect(backX + 30, floorHorizonY - 50, 24, 13);
+    ctx.fillStyle = '#ff4d6d';
+    ctx.beginPath();
+    ctx.arc(backX + 42, floorHorizonY - 53, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffd166';
+    ctx.fillRect(backX + 68, floorHorizonY - 48, 24, 11);
+    ctx.fillStyle = '#fb5607';
+    ctx.beginPath();
+    ctx.arc(backX + 80, floorHorizonY - 51, 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // (6) 左壁飾り棚のキラキラ香水ボトル3本
+    ctx.fillStyle = '#e0b379';
+    ctx.fillRect(fx + 35, fy + 266, 92, 6);
+    [['#ff70a6', 46], ['#4cc9f0', 74], ['#ffd166', 102]].forEach(([col, bx]) => {
+      ctx.fillStyle = col;
+      roundRectPath(fx + bx, fy + 244, 15, 22, 4);
+      ctx.fill();
+      ctx.fillStyle = '#fff3b0';
+      ctx.fillRect(fx + bx + 4, fy + 237, 7, 7);
+    });
+
+    // (7) 左展示台の赤いハイヒールと黄色スニーカー
+    ctx.fillStyle = '#fff0f3';
+    ctx.fillRect(backX + 118, floorHorizonY - 52, 62, 8);
+    ctx.fillStyle = '#e63946';
+    ctx.beginPath();
+    ctx.moveTo(backX + 124, floorHorizonY - 52);
+    ctx.lineTo(backX + 128, floorHorizonY - 64);
+    ctx.lineTo(backX + 142, floorHorizonY - 52);
+    ctx.fill();
+    ctx.fillStyle = '#ffbe0b';
+    roundRectPath(backX + 154, floorHorizonY - 62, 20, 10, 4);
+    ctx.fill();
+
+    // (8) 右中段：常時ゆらゆら揺れる大きな白いおもちゃの木馬
+    ctx.save();
+    ctx.translate(fx + fw - 126, fy + 435);
+    ctx.rotate(Math.sin(state.time * 2.4) * 0.13);
+    ctx.strokeStyle = '#fb5607';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.arc(0, -16, 38, 0.25, Math.PI - 0.25);
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    roundRectPath(-20, -36, 38, 20, 9);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(16, -46, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ff595e';
+    ctx.fillRect(-9, -37, 16, 9);
+    ctx.restore();
+
+    // (9) 右壁棚のおすわりテディベア
+    ctx.fillStyle = '#e0b379';
+    ctx.fillRect(fx + fw - 130, fy + 266, 96, 6);
+    drawLuggage('teddy', fx + fw - 102, fy + 266, 0.78);
+
+    // (10) 右奥寄り：宝石ショーケースのティアラ
+    ctx.fillStyle = '#9d8189';
+    ctx.fillRect(backX + backW - 112, floorHorizonY - 34, 82, 34);
+    ctx.fillStyle = 'rgba(224, 251, 252, 0.78)';
+    ctx.fillRect(backX + backW - 110, floorHorizonY - 64, 78, 30);
+    ctx.strokeStyle = '#ffd166';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(backX + backW - 71, floorHorizonY - 46, 11, 0.2, Math.PI - 0.2);
+    ctx.stroke();
+    ctx.fillStyle = '#4cc9f0';
+    ctx.beginPath();
+    ctx.arc(backX + backW - 71, floorHorizonY - 57, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // (11) 右手前ショーウィンドウ：パステルピンクの大きなソフトクリームオブジェ
+    ctx.fillStyle = '#e09f3e';
+    ctx.beginPath();
+    ctx.moveTo(fx + fw - 76, fy + 432);
+    ctx.lineTo(fx + fw - 48, fy + 432);
+    ctx.lineTo(fx + fw - 62, fy + 478);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ff85a1';
+    ctx.beginPath();
+    ctx.arc(fx + fw - 62, fy + 425, 16, 0, Math.PI * 2);
+    ctx.arc(fx + fw - 62, fy + 410, 12, 0, Math.PI * 2);
+    ctx.arc(fx + fw - 62, fy + 397, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    // (12) ぷかぷか揺れる風船スタンド（右棚）
+    drawLuggage('balloons', fx + fw - 58, fy + 266, 0.78);
+
+    // (13) 明るい観葉植物の鉢植えペア
+    [cxMid - 56, cxMid + 56].forEach((px) => {
+      ctx.fillStyle = '#d4a373';
+      ctx.beginPath();
+      ctx.moveTo(px - 12, floorHorizonY - 22);
+      ctx.lineTo(px + 12, floorHorizonY - 22);
+      ctx.lineTo(px + 9, floorHorizonY);
+      ctx.lineTo(px - 9, floorHorizonY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#52b788';
+      for (let lf = -2; lf <= 2; lf++) {
+        ctx.beginPath();
+        ctx.ellipse(px + lf * 6, floorHorizonY - 38 - Math.abs(lf) * 2, 6, 16, lf * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+
+    // (14) 金色ポールと赤いベルベットロープ（廊下の奥行きガイド）
+    [[fx + 108, fx + 158], [fx + fw - 158, fx + fw - 108]].forEach(([p1, p2]) => {
+      ctx.strokeStyle = '#e63946';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(p1, fy + 478);
+      ctx.quadraticCurveTo((p1 + p2) * 0.5, fy + 498, p2, fy + 478);
+      ctx.stroke();
+      ctx.fillStyle = '#ffb703';
+      [p1, p2].forEach(px => {
+        ctx.fillRect(px - 3.5, fy + 468, 7, 42);
+        ctx.beginPath();
+        ctx.arc(px, fy + 466, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    });
+
+    // 奥を横切る買い物客たち
+    state.passersby.forEach(p => {
+      const py = floorHorizonY + 14 + (1 - p.depth) * 70;
+      const sc = 0.42 + (1 - p.depth) * 0.24;
+      drawPersonFull(p.type, p.x, py, sc, {
+        stride: p.stride,
+        running: true,
+        lookX: p.dir,
+        luggages: p.luggage
+      });
+    });
+
+    // ★こちらへ走ってくるランナーたち！
+    // 開始直後(dist=0.80)でも scale=0.66 で大きくはっきり見え、手前(dist=0)では scale=1.54 の大迫力で目の前まで迫ってくる！
+    const sortedRunners = [...state.runners].sort((a, b) => b.dist - a.dist);
+    sortedRunners.forEach((r) => {
+      const norm = Math.max(0, Math.min(1.25, r.dist / 0.80));
+      const progress = Math.max(0, 1 - Math.min(1.12, norm) / 1.12); // 0(奥) -> 1(扉の目の前)
+      const sc = 0.56 + Math.pow(progress, 1.38) * 0.98;
+      const rx = cxMid + r.laneX * (0.45 + progress * 0.95);
+      const ry = (floorHorizonY + 34) + Math.pow(progress, 1.22) * (hallBotY - floorHorizonY - 22);
+
+      // 扉まであと少しの距離になると足元にスピード集中線が出て迫ってくる距離感がさらに際立つ！
+      if (progress > 0.45) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+        ctx.lineWidth = 3;
+        for (let sl = -1; sl <= 1; sl += 2) {
+          ctx.beginPath();
+          ctx.moveTo(rx + sl * 45 * sc, ry - 20 * sc);
+          ctx.lineTo(rx + sl * 72 * sc, ry + 12 * sc);
+          ctx.stroke();
+        }
+      }
+
+      drawPersonFull(r.type, rx, ry, sc, {
+        stride: r.stride,
+        running: true,
+        panicking: r.panicking,
+        luggages: r.luggages,
+        expr: 'run'
+      });
+    });
+
+    // 時間帯の空気フィルター
+    ctx.fillStyle = stg.hallTint;
+    ctx.fillRect(fx, fy, fw, fh);
+
+    if (stg.lightWarmth > 0.5) {
+      const glow = ctx.createRadialGradient(cxMid, fy + 160, 20, cxMid, fy + 260, 380);
+      glow.addColorStop(0, `rgba(255, 230, 155, ${0.22 * stg.lightWarmth})`);
+      glow.addColorStop(1, 'rgba(255, 230, 155, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(fx, fy, fw, fh);
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 左右から少しずつ閉まる動きがクッキリ伝わる明るいエレベーター扉＆小窓の顔
+  // =========================================================
+  function drawElevatorDoors() {
+    const fx = DOOR_FRAME.x;
+    const fy = DOOR_FRAME.y;
+    const fw = DOOR_FRAME.w;
+    const fh = DOOR_FRAME.h;
+
+    const effClose = Math.max(0, Math.min(1,
+      state.doorClose + (state.phase === 'RUNNING' && state.doorClose < 0.9 ? state.doorIdleWobble : 0)
+    ));
+    const halfW = fw * 0.5;
+    const panelW = halfW + 4;
+    // 全開(effClose=0)でも左右端から22pxだけ明るいゴールドの扉の先端が見えているので「どこから扉が出てきて閉まるか」が最初から直感的にわかる！
+    const peekEdge = 22 * (1 - effClose);
+    const leftDoorX = fx - halfW * (1 - effClose) + peekEdge;
+    const rightDoorX = fx + halfW + halfW * (1 - effClose) - peekEdge;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(fx, fy, fw, fh);
+    ctx.clip();
+
+    // 上部ドアレール＆現在の閉まり具合が一目でわかる連動プログレス矢印バー
+    ctx.fillStyle = '#f4d59e';
+    ctx.fillRect(fx, fy, fw, 14);
+    ctx.fillStyle = '#ff6b6b';
+    ctx.fillRect(fx, fy, halfW * effClose, 10);
+    ctx.fillRect(fx + fw - halfW * effClose, fy, halfW * effClose, 10);
+
+    [
+      { x: leftDoorX, side: -1 },
+      { x: rightDoorX, side: 1 }
+    ].forEach(({ x, side }) => {
+      // 明るいパールシャンパン＆パステルゴールドの百貨店扉
+      const dGrad = ctx.createLinearGradient(x, fy, x + panelW, fy);
+      dGrad.addColorStop(0, '#fff4dc');
+      dGrad.addColorStop(0.5, '#fffdf7');
+      dGrad.addColorStop(1, '#f7dfb9');
+      ctx.fillStyle = dGrad;
+      ctx.fillRect(x, fy + 10, panelW, fh - 10);
+
+      // 扉パネルの縦ストライプ＆飾りモールディング（横移動の距離とスピードが視覚的にハッキリ読める！）
+      ctx.strokeStyle = '#e5b873';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(x + 22, fy + 28, panelW - 44, fh - 52);
+      ctx.strokeRect(x + 34, fy + 410, panelW - 68, 155);
+
+      // 内側エッジの目立つコーラル＆ゴールド縦ライン＋矢印マーク（ボタンを押すたび中央へ迫る動きが明確！）
+      const edgeX = side === -1 ? x + panelW - 18 : x;
+      ctx.fillStyle = state.doorStepFlash > 0.1 ? '#ff595e' : '#e09f3e';
+      ctx.fillRect(edgeX, fy + 10, 18, fh - 10);
+
+      // 扉先端の小さな「▶ / ◀」インジケーター模様
+      ctx.fillStyle = '#fffdf7';
+      for (let vy = fy + 130; vy <= fy + 510; vy += 180) {
+        ctx.beginPath();
+        if (side === -1) {
+          ctx.moveTo(edgeX + 4, vy - 9);
+          ctx.lineTo(edgeX + 14, vy);
+          ctx.lineTo(edgeX + 4, vy + 9);
+        } else {
+          ctx.moveTo(edgeX + 14, vy - 9);
+          ctx.lineTo(edgeX + 4, vy);
+          ctx.lineTo(edgeX + 14, vy + 9);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // 扉の大きく見やすい覗き小窓
+      const winCX = x + panelW * 0.52 * (side === -1 ? 1.05 : 0.95);
+      const winCY = fy + 215;
+      const winRX = 92;
+      const winRY = 114;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(winCX, winCY, winRX, winRY, 0, 0, Math.PI * 2);
+      ctx.clip();
+
+      const stg = TIME_STAGES[state.stageIndex];
+      ctx.fillStyle = state.phase === 'MOVING' ? '#5e548e' : stg.skyBot;
+      ctx.fillRect(winCX - winRX, winCY - winRY, winRX * 2, winRY * 2);
+
+      if (state.phase === 'MOVING') {
+        const stripeY = ((state.time * 480) % 240) - 120;
+        ctx.fillStyle = 'rgba(255, 240, 180, 0.65)';
+        ctx.fillRect(winCX - winRX, winCY + stripeY, winRX * 2, 38);
+      }
+
+      // 【見せ場A】閉まった扉の向こうの小窓に相手の顔がドーンと大きく残る！
+      if (state.phase === 'SHUT_SHOW') {
+        state.windowFaces.forEach((wf) => {
+          if (wf.side === side && wf.arrived) {
+            const popY = (1 - wf.squish) * 80;
+            const fxPos = winCX + wf.ox;
+            const fyPos = winCY + 8 + wf.oy + popY;
+
+            ctx.fillStyle = wf.type.coat;
+            ctx.beginPath();
+            ctx.arc(fxPos, fyPos + 98, 66, Math.PI, 0);
+            ctx.fill();
+
+            drawHead(wf.type, fxPos, fyPos, 56, {
+              squish: wf.squish * 0.88,
+              puff: wf.puff,
+              expr: `shut${wf.expr}`
+            });
+
+            // ガラスにぷにっと張り付いた白い息曇り
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+            ctx.beginPath();
+            ctx.ellipse(fxPos, fyPos + 18, 32 + wf.puff * 12, 18 + wf.puff * 8, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        });
+      }
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.moveTo(winCX - 55, winCY - 78);
+      ctx.lineTo(winCX + 38, winCY + 72);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.strokeStyle = '#d49b4b';
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.ellipse(winCX, winCY, winRX, winRY, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    });
+
+    ctx.restore();
+
+    // 開口部の明るいゴールドアーチフレーム
+    ctx.strokeStyle = '#d49b4b';
+    ctx.lineWidth = 12;
+    ctx.strokeRect(fx - 4, fy - 4, fw + 8, fh + 8);
+  }
+
+  // =========================================================
+  // 明るい百貨店エレベーター室内・スリムで顔が大きく見えるコレクション帯・コンパクト操作パネル
+  // =========================================================
+  function drawElevatorCabinAndUI() {
+    const stg = TIME_STAGES[state.stageIndex];
+
+    // 画面外余白も明るいクリーム色（暗い茶色を完全廃止！）
+    ctx.save();
+    ctx.fillStyle = stg.cabinWall;
+    ctx.fillRect(-600, -400, W + 1200, H + 800);
+    ctx.restore();
+
+    // 明るいパステルアイボリー＆ミントゴールドのエレベーター内壁
+    const wallGrad = ctx.createLinearGradient(0, 0, 0, 740);
+    wallGrad.addColorStop(0, '#fffaf0');
+    wallGrad.addColorStop(1, stg.cabinWall);
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(0, 0, DOOR_FRAME.x, 742);
+    ctx.fillRect(DOOR_FRAME.x + DOOR_FRAME.w, 0, W - (DOOR_FRAME.x + DOOR_FRAME.w), 742);
+    ctx.fillRect(0, 0, W, DOOR_FRAME.y);
+
+    // 明るい腰壁パネル
+    ctx.fillStyle = stg.cabinTrim;
+    ctx.fillRect(0, 565, DOOR_FRAME.x - 6, 177);
+    ctx.fillRect(DOOR_FRAME.x + DOOR_FRAME.w + 6, 565, W - (DOOR_FRAME.x + DOOR_FRAME.w), 177);
+
+    // 明るい木目＆クリーム大理石調のエレベーター床と(18)レッドカーペット
+    const floorGrad = ctx.createLinearGradient(0, 738, 0, H + 200);
+    floorGrad.addColorStop(0, '#f3d5a5');
+    floorGrad.addColorStop(1, '#e0b980');
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(-400, 738, W + 800, H - 538);
+
+    const cb = state.carpetBounce * 4;
+    ctx.fillStyle = '#e63946';
+    ctx.beginPath();
+    ctx.moveTo(130, 746 - cb);
+    ctx.lineTo(1005, 746 - cb);
+    ctx.lineTo(1085, 844);
+    ctx.lineTo(55, 844);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#ffd166';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+
+    // (17) 左右のゴールド手すりバー
+    ctx.fillStyle = '#e9b44c';
+    roundRectPath(12, 550, 180, 15, 7.5);
+    ctx.fill();
+    roundRectPath(988, 550, 200, 15, 7.5);
+    ctx.fill();
+
+    // (14) 左壁の明るい金縁オーバルミラー
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(88, 280, 54, 76, 0, 0, Math.PI * 2);
+    ctx.clip();
+    const mirGrad = ctx.createLinearGradient(35, 205, 145, 355);
+    mirGrad.addColorStop(0, '#caf0f8');
+    mirGrad.addColorStop(0.5, '#ffffff');
+    mirGrad.addColorStop(1, '#90e0ef');
+    ctx.fillStyle = mirGrad;
+    ctx.fillRect(30, 200, 120, 160);
+    for (let i = 0; i < Math.min(4, state.cabinPassengers.length); i++) {
+      ctx.fillStyle = 'rgba(70, 95, 130, 0.25)';
+      ctx.beginPath();
+      ctx.arc(62 + i * 18, 308, 12, 0, Math.PI * 2);
+      ctx.arc(62 + i * 18, 336, 18, Math.PI, 0);
+      ctx.fill();
+    }
+    ctx.strokeStyle = `rgba(255,255,255,${0.6 + state.mirrorSparkle * 0.4})`;
+    ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.moveTo(45, 220);
+    ctx.lineTo(130, 335);
+    ctx.stroke();
+    ctx.restore();
+    ctx.strokeStyle = '#e9b44c';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.ellipse(88, 280, 54, 76, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // (16) 左壁の明るい金縁絵画フレーム
+    ctx.save();
+    ctx.translate(88, 444);
+    ctx.rotate(state.pictureTilt);
+    ctx.fillStyle = '#e9b44c';
+    roundRectPath(-52, -40, 104, 80, 6);
+    ctx.fill();
+    ctx.fillStyle = '#dff6ff';
+    ctx.fillRect(-43, -31, 86, 62);
+    ctx.fillStyle = '#ffccd5';
+    ctx.fillRect(-22, -14, 44, 45);
+    ctx.fillStyle = '#ff4d6d';
+    ctx.fillRect(-26, -20, 52, 7);
+    ctx.fillStyle = '#52b788';
+    ctx.beginPath();
+    ctx.arc(-32, 14, 11, 0, Math.PI * 2);
+    ctx.arc(32, 14, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // (15) 左壁のチューリップ一輪挿し花瓶
+    ctx.save();
+    ctx.translate(166, 476);
+    ctx.rotate(state.vaseTilt);
+    ctx.strokeStyle = '#52b788';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, -10);
+    ctx.lineTo(0, -40);
+    ctx.stroke();
+    ctx.fillStyle = '#ff4d6d';
+    ctx.beginPath();
+    ctx.arc(0, -44, 10, 0, Math.PI);
+    ctx.moveTo(-10, -44);
+    ctx.lineTo(-6, -55);
+    ctx.lineTo(0, -48);
+    ctx.lineTo(6, -55);
+    ctx.lineTo(10, -44);
+    ctx.fill();
+    ctx.fillStyle = '#ffd166';
+    ctx.beginPath();
+    ctx.ellipse(0, -6, 12, 16, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // (17b) 左右のカーテン＆引っ張れる金タッセル
+    [
+      { cx: 188, pull: state.leftTasselPull, flip: 1 },
+      { cx: 994, pull: state.rightTasselPull, flip: -1 }
+    ].forEach(({ cx, pull, flip }) => {
+      ctx.fillStyle = '#ff5d8f';
+      ctx.beginPath();
+      ctx.moveTo(cx - 20 * flip, 122);
+      ctx.quadraticCurveTo(cx + 24 * flip, 175, cx - 8 * flip, 240);
+      ctx.lineTo(cx - 20 * flip, 240);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#ffb703';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(cx, 128);
+      ctx.lineTo(cx, 248 + pull);
+      ctx.stroke();
+      ctx.fillStyle = '#ffb703';
+      ctx.beginPath();
+      ctx.arc(cx, 250 + pull, 8.5, 0, Math.PI * 2);
+      ctx.moveTo(cx - 10, 256 + pull);
+      ctx.lineTo(cx + 10, 256 + pull);
+      ctx.lineTo(cx + 13, 276 + pull);
+      ctx.lineTo(cx - 13, 276 + pull);
+      ctx.closePath();
+      ctx.fill();
+    });
+
+    // (10) 半円形フロア針インジケーター（明るく見やすいアイボリー文字盤）
+    const indCX = 592;
+    const indCY = 120;
+    ctx.fillStyle = '#fffdf7';
+    ctx.beginPath();
+    ctx.arc(indCX, indCY, 56, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#e9b44c';
+    ctx.lineWidth = 6;
+    ctx.stroke();
+
+    for (let i = 0; i < 5; i++) {
+      const ang = Math.PI + ((i + 0.5) / 5) * Math.PI;
+      const ix = indCX + Math.cos(ang) * 39;
+      const iy = indCY + Math.sin(ang) * 39;
+      const active = Math.round(state.floorNeedle) % 5 === i;
+      ctx.fillStyle = active ? '#ffe599' : '#f1efe7';
+      ctx.beginPath();
+      ctx.arc(ix, iy, 11, 0, Math.PI * 2);
+      ctx.fill();
+      drawFloorSymbol(i, ix, iy, 9);
+    }
+
+    const needleAng = Math.PI + ((state.floorNeedle + 0.5) / 5) * Math.PI;
+    ctx.strokeStyle = '#ef233c';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.moveTo(indCX, indCY - 3);
+    ctx.lineTo(indCX + Math.cos(needleAng) * 32, indCY + Math.sin(needleAng) * 32);
+    ctx.stroke();
+    ctx.fillStyle = '#ffb703';
+    ctx.beginPath();
+    ctx.arc(indCX, indCY - 3, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    // (11) 中央上部の時間帯段階ランプ（朝→昼→夕方→夜→星夜が明るく点灯）
+    for (let s = 0; s < 5; s++) {
+      const lx = 488 + s * 39;
+      const ly = 33;
+      const isCur = state.stageIndex === s;
+      ctx.fillStyle = isCur ? '#fff3b0' : '#fffdf9';
+      ctx.beginPath();
+      ctx.arc(lx, ly, isCur ? 17 : 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = isCur ? '#ff9f1c' : '#e2c290';
+      ctx.lineWidth = isCur ? 3.5 : 2;
+      ctx.stroke();
+
+      if (s === 0) {
+        ctx.fillStyle = '#ff9f1c';
+        ctx.beginPath();
+        ctx.arc(lx, ly + 3, 7, Math.PI, 0);
+        ctx.fill();
+      } else if (s === 1) {
+        ctx.fillStyle = '#ffb703';
+        ctx.beginPath();
+        ctx.arc(lx, ly, 7, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (s === 2) {
+        ctx.fillStyle = '#fb5607';
+        ctx.beginPath();
+        ctx.arc(lx, ly + 2, 7, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (s === 3) {
+        ctx.fillStyle = '#5e548e';
+        ctx.beginPath();
+        ctx.arc(lx, ly, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = isCur ? '#fff3b0' : '#fffdf9';
+        ctx.beginPath();
+        ctx.arc(lx + 3.5, ly - 2, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#ffbe0b';
+        ctx.beginPath();
+        for (let k = 0; k < 5; k++) {
+          const a1 = -Math.PI * 0.5 + k * Math.PI * 0.4;
+          const a2 = a1 + Math.PI * 0.2;
+          ctx.lineTo(lx + Math.cos(a1) * 8, ly + Math.sin(a1) * 8);
+          ctx.lineTo(lx + Math.cos(a2) * 3.5, ly + Math.sin(a2) * 3.5);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // (13) 天井の回転ミニファン（常時回転）
+    ctx.save();
+    ctx.translate(454, 94);
+    ctx.fillStyle = '#fffdf7';
+    ctx.beginPath();
+    ctx.arc(0, 0, 19, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#e9b44c';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.rotate(state.fanAngle);
+    ctx.fillStyle = '#48cae4';
+    for (let b = 0; b < 4; b++) {
+      ctx.rotate(Math.PI * 0.5);
+      ctx.beginPath();
+      ctx.ellipse(9, 0, 7, 3.5, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // (12) 天井のミニシャンデリア（ドラッグでスイング）
+    ctx.save();
+    ctx.translate(730, 90);
+    ctx.rotate(state.chandelierAngle);
+    ctx.strokeStyle = '#e9b44c';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -18);
+    ctx.lineTo(0, 6);
+    ctx.moveTo(-28, 6);
+    ctx.quadraticCurveTo(0, -2, 28, 6);
+    ctx.stroke();
+    [-28, -14, 0, 14, 28].forEach((cx, idx) => {
+      const flicker = 0.85 + Math.sin(state.time * 5 + idx) * 0.15;
+      ctx.fillStyle = `rgba(255, 195, 75, ${flicker})`;
+      ctx.beginPath();
+      ctx.arc(cx, 3, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.restore();
+
+    // =========================================================
+    // ★欠陥2の解消：上部のコレクション帯を「細く・明るく・空の巨大な暗面なし」に！
+    // 溜まるにつれて帯が伸び、閉め出した顔＆気まずい顔がドーンと大きく並んで溜まる！
+    // =========================================================
+    // (b) 左上：気まずい相乗り顔コレクション（明るく細いクリーム帯＋大きな顔バッジ）
+    const snapShow = state.awkwardSnapCollection.slice(-8);
+    const leftPillW = Math.max(82, 54 + snapShow.length * 48);
+    ctx.fillStyle = 'rgba(255, 252, 242, 0.94)';
+    roundRectPath(16, 10, leftPillW, 46, 23);
+    ctx.fill();
+    ctx.strokeStyle = '#90e0ef';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // 左端の気まずい汗アイコン
+    ctx.fillStyle = '#48cae4';
+    ctx.beginPath();
+    ctx.ellipse(38, 29, 5.5, 9.5, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#adb5bd';
+    ctx.beginPath();
+    ctx.arc(33, 43, 2.2, 0, Math.PI * 2);
+    ctx.arc(40, 43, 2.2, 0, Math.PI * 2);
+    ctx.arc(47, 43, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    snapShow.forEach((snap, idx) => {
+      const sx = 76 + idx * 46;
+      const sy = 33 - snap.bounce * 8;
+      ctx.fillStyle = '#e0fbfc';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#48cae4';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      // 大きく見やすい顔（半径16px）
+      drawHead(snap.type, sx, sy + 2, 16, {
+        lookX: snap.lookDir * 1.45,
+        expr: 'awkward'
+      });
+    });
+
+    // (a) 右上：閉め出した小窓の顔コレクション（右揃えで細く明るく、顔が大きくズラッと並ぶ！）
+    const faceShow = state.shutFaceCollection.slice(-9);
+    const rightPillW = Math.max(86, 56 + faceShow.length * 48);
+    const rightPillX = 1126 - rightPillW;
+    ctx.fillStyle = 'rgba(255, 252, 242, 0.94)';
+    roundRectPath(rightPillX, 10, rightPillW, 46, 23);
+    ctx.fill();
+    ctx.strokeStyle = '#ffb703';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // 右端の「閉扉小窓」ミニシンボル
+    const symX = 1102;
+    ctx.fillStyle = '#ffe599';
+    roundRectPath(symX - 13, 19, 26, 28, 6);
+    ctx.fill();
+    ctx.strokeStyle = '#e09f3e';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(symX, 19);
+    ctx.lineTo(symX, 47);
+    ctx.stroke();
+
+    faceShow.forEach((fc, idx) => {
+      const wx = rightPillX + 32 + idx * 46;
+      const wy = 33 - fc.bounce * 8;
+      ctx.fillStyle = '#dff6ff';
+      ctx.beginPath();
+      ctx.arc(wx, wy, 21, 0, Math.PI * 2);
+      ctx.fill();
+      // 閉め出した顔が大きくはっきり読める！（半径17px）
+      drawHead(fc.type, wx, wy + 2, 17, {
+        squish: 0.55,
+        expr: `shut${fc.expr}`
+      });
+      ctx.strokeStyle = fc.chained ? '#ff595e' : '#e09f3e';
+      ctx.lineWidth = fc.chained ? 3.5 : 2.5;
+      ctx.beginPath();
+      ctx.arc(wx, wy, 21, 0, Math.PI * 2);
+      ctx.stroke();
+    });
+
+    // =========================================================
+    // ★欠陥3の解消：コンパクトで明るい真鍮ゴールド操作パネル（扉の視界を邪魔しない）
+    // =========================================================
+    const panelGrad = ctx.createLinearGradient(PANEL_RECT.x, PANEL_RECT.y, PANEL_RECT.x + PANEL_RECT.w, PANEL_RECT.y + PANEL_RECT.h);
+    panelGrad.addColorStop(0, '#fff1c9');
+    panelGrad.addColorStop(0.5, '#f7d486');
+    panelGrad.addColorStop(1, '#e5b454');
+    ctx.fillStyle = panelGrad;
+    roundRectPath(PANEL_RECT.x, PANEL_RECT.y, PANEL_RECT.w, PANEL_RECT.h, 22);
+    ctx.fill();
+    ctx.strokeStyle = '#c88d32';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // パネル上部の「扉連動ミニインジケーター」（ボタンを押すたび左右の扉バーが中央へ閉まるのがパネル上でも連動！）
+    const miniX = PANEL_RECT.x + 22;
+    const miniY = PANEL_RECT.y + 20;
+    const miniW = PANEL_RECT.w - 44;
+    const miniH = 34;
+    ctx.fillStyle = '#dff6ff';
+    roundRectPath(miniX, miniY, miniW, miniH, 8);
+    ctx.fill();
+    const effC = Math.max(0, Math.min(1, state.doorClose));
+    ctx.fillStyle = '#ff6b6b';
+    ctx.fillRect(miniX, miniY, (miniW * 0.5) * effC, miniH);
+    ctx.fillRect(miniX + miniW - (miniW * 0.5) * effC, miniY, (miniW * 0.5) * effC, miniH);
+    ctx.strokeStyle = '#b07d2b';
+    ctx.lineWidth = 2.5;
+    roundRectPath(miniX, miniY, miniW, miniH, 8);
+    ctx.stroke();
+
+    // (3〜7) 5つのフロア絵ボタン
+    BUTTONS.floors.forEach((fb) => {
+      const lit = state.targetFloor === fb.floor || state.currentFloor === fb.floor;
+      ctx.fillStyle = lit ? '#fff8cc' : '#ffffff';
+      ctx.beginPath();
+      ctx.arc(fb.x, fb.y, fb.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = lit ? '#ff9f1c' : '#b07d2b';
+      ctx.lineWidth = lit ? 3.5 : 2;
+      ctx.stroke();
+      drawFloorSymbol(fb.floor, fb.x, fb.y, fb.r * 0.74);
+    });
+
+    // (8) ベルボタン
+    const bellScale = 1 - state.bellPulse * 0.1;
+    ctx.save();
+    ctx.translate(BUTTONS.bell.x, BUTTONS.bell.y);
+    ctx.scale(bellScale, bellScale);
+    ctx.fillStyle = '#fff3b0';
+    ctx.beginPath();
+    ctx.arc(0, 0, BUTTONS.bell.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#b07d2b';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.fillStyle = '#e09f3e';
+    ctx.beginPath();
+    ctx.arc(0, -2, 8, Math.PI, 0);
+    ctx.lineTo(10, 7);
+    ctx.lineTo(-10, 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, 9.5, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // (9) ファンスイッチボタン
+    ctx.save();
+    ctx.translate(BUTTONS.fan.x, BUTTONS.fan.y);
+    ctx.fillStyle = state.fanFastTimer > 0 ? '#caf0f8' : '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, 0, BUTTONS.fan.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#b07d2b';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.rotate(state.fanAngle * 0.5);
+    ctx.fillStyle = '#0096c7';
+    for (let i = 0; i < 3; i++) {
+      ctx.rotate((Math.PI * 2) / 3);
+      ctx.beginPath();
+      ctx.ellipse(5.5, 0, 5, 2.8, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // (1) 押し心地抜群の「閉（▶│◀）」ボタン！
+    const cbPress = (state.closeBtnHeld ? 0.08 : 0) + state.closeBtnPulse * 0.07;
+    const idleGlow = 0.5 + Math.sin(state.time * 4.5) * 0.5;
+    ctx.save();
+    ctx.translate(BUTTONS.closeBig.x, BUTTONS.closeBig.y);
+
+    ctx.fillStyle = `rgba(255, 90, 95, ${0.22 + idleGlow * 0.25})`;
+    ctx.beginPath();
+    ctx.arc(0, 0, BUTTONS.closeBig.r + 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#9e1b32';
+    ctx.beginPath();
+    ctx.arc(0, 6, BUTTONS.closeBig.r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.scale(1 - cbPress, 1 - cbPress);
+    const closeGrad = ctx.createRadialGradient(-16, -18, 8, 0, 0, BUTTONS.closeBig.r);
+    closeGrad.addColorStop(0, '#ff8fa3');
+    closeGrad.addColorStop(0.55, '#ff4d6d');
+    closeGrad.addColorStop(1, '#c9184a');
+    ctx.fillStyle = closeGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, BUTTONS.closeBig.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fff8cc';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+
+    // 「▶│◀」の閉ピクトグラム
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(-34, -22);
+    ctx.lineTo(-8, 0);
+    ctx.lineTo(-34, 22);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(34, -22);
+    ctx.lineTo(8, 0);
+    ctx.lineTo(34, 22);
+    ctx.closePath();
+    ctx.fill();
+    roundRectPath(-3, -25, 6, 50, 3);
+    ctx.fill();
+    ctx.restore();
+
+    // (2) 「開（◀│▶）」ボタン
+    const obPress = (state.openBtnHeld ? 0.08 : 0) + state.openBtnPulse * 0.06;
+    ctx.save();
+    ctx.translate(BUTTONS.openMed.x, BUTTONS.openMed.y);
+    ctx.fillStyle = '#2d6a4f';
+    ctx.beginPath();
+    ctx.arc(0, 4, BUTTONS.openMed.r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.scale(1 - obPress, 1 - obPress);
+    const openGrad = ctx.createRadialGradient(-8, -10, 5, 0, 0, BUTTONS.openMed.r);
+    openGrad.addColorStop(0, '#74c69d');
+    openGrad.addColorStop(1, '#40916c');
+    ctx.fillStyle = openGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, BUTTONS.openMed.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#e9f5db';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(-6, -13);
+    ctx.lineTo(-22, 0);
+    ctx.lineTo(-6, 13);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(6, -13);
+    ctx.lineTo(22, 0);
+    ctx.lineTo(6, 13);
+    ctx.closePath();
+    ctx.fill();
+    roundRectPath(-2, -15, 4, 30, 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 右上端の音符ミュートボタン
+    ctx.save();
+    ctx.translate(BUTTONS.mute.x, BUTTONS.mute.y);
+    ctx.fillStyle = 'rgba(255, 252, 242, 0.94)';
+    ctx.beginPath();
+    ctx.arc(0, 0, BUTTONS.mute.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#e0b379';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.fillStyle = soundMuted ? '#adb5bd' : '#ff9f1c';
+    ctx.beginPath();
+    ctx.arc(-4, 5, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = soundMuted ? '#adb5bd' : '#ff9f1c';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.moveTo(0, 5);
+    ctx.lineTo(0, -9);
+    ctx.lineTo(8, -5);
+    ctx.stroke();
+    if (soundMuted) {
+      ctx.strokeStyle = '#ef233c';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-11, -11);
+      ctx.lineTo(11, 11);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 初回未タップ時のみ：文字なしの白い指アイコンが閉ボタンを案内
+    if (!state.everTappedClose && state.time < 16) {
+      const tapAnim = Math.sin(state.time * 6.5) * 7;
+      ctx.save();
+      ctx.translate(BUTTONS.closeBig.x - 46 - tapAnim, BUTTONS.closeBig.y + 38 + tapAnim);
+      ctx.rotate(0.55);
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#5c3d2e';
+      ctx.lineWidth = 3;
+      roundRectPath(-9, -26, 18, 30, 9);
+      ctx.fill();
+      ctx.stroke();
+      roundRectPath(-16, -4, 34, 28, 12);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // =========================================================
+  // ★足りない層の追加：乗り込んだ人との気まずい沈黙がエレベーター内にどんどん蓄積する演出！
+  // =========================================================
+  function drawCabinPassengersAndAwkwardSilence() {
+    const paxCount = state.cabinPassengers.length;
+
+    // 乗客が1人以上いると常にエレベーター上部にうっすら気まずい縦線「｜｜｜」が漂い、乗り込む人数が増えるほど濃く・本数が増える！
+    if (paxCount > 0 && state.awkwardAtmosphere > 0.04) {
+      const isSilencePeak = state.phase === 'AWKWARD_SILENCE' && state.phaseTimer > 0.38;
+      const alpha = isSilencePeak
+        ? Math.min(0.28, 0.14 + paxCount * 0.025)
+        : Math.min(0.14, paxCount * 0.018);
+
+      const awkGrad = ctx.createLinearGradient(0, 58, 0, 290);
+      awkGrad.addColorStop(0, `rgba(110, 145, 205, ${alpha})`);
+      awkGrad.addColorStop(1, 'rgba(110, 145, 205, 0)');
+      ctx.fillStyle = awkGrad;
+      ctx.fillRect(0, 58, W, 240);
+
+      // 溜まった人数に応じて増えるコミカルな気まずい縦線「｜｜｜」
+      const lineTotal = Math.min(14, 4 + paxCount * 2);
+      ctx.strokeStyle = `rgba(115, 148, 205, ${Math.min(0.65, alpha * 2.4)})`;
+      ctx.lineWidth = 3.5;
+      for (let i = 0; i < lineTotal; i++) {
+        const lx = 55 + (i * (920 / lineTotal));
+        const len = 24 + (i % 3) * 12 + Math.sin(state.time * 4 + i) * 4;
+        ctx.beginPath();
+        ctx.moveTo(lx, 72);
+        ctx.lineTo(lx, 72 + len);
+        ctx.stroke();
+      }
+    }
+
+    // 乗り込んだ直後の「気まずい沈黙」ピーク時は頭上に「・・・」沈黙吹き出しが複数ぷかぷか浮かぶ！
+    if (state.phase === 'AWKWARD_SILENCE' && state.phaseTimer > 0.42) {
+      const dotCount = Math.min(3, Math.floor((state.phaseTimer - 0.42) * 2.2) + 1);
+      // 中央の大きな「・・・」雲
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+      ctx.strokeStyle = '#90e0ef';
+      ctx.lineWidth = 3;
+      roundRectPath(540, 176, 104, 44, 22);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#4a4e69';
+      for (let d = 0; d < dotCount; d++) {
+        ctx.beginPath();
+        ctx.arc(568 + d * 24, 198, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // エレベーター内に溜まった乗客たちを描画（人数が増えるほど左右にズラリと立ち並び、全員そっぽ＆時々チラ見！）
+    const sortedPax = [...state.cabinPassengers].sort((a, b) => a.y - b.y);
+    sortedPax.forEach((pax, idx) => {
+      const shakeX = Math.sin(state.time * 36) * pax.shiver * 5;
+      const fidgetY = Math.sin(pax.fidget) * 2.0;
+      // 普段は壁側へそっぽ(lookDir * 1.45)、チラ見の瞬間だけこちら(0)を見る気まずさ！
+      const lookVal = pax.peeking > 0 ? 0 : pax.lookDir * pax.awkwardTurn * 1.45;
+
+      drawPersonFull(pax.type, pax.x + shakeX, pax.y + fidgetY, 0.94, {
+        stride: pax.fidget * 0.2,
+        running: false,
+        lookX: lookVal,
+        expr: pax.awkwardTurn > 0.3 ? 'awkward' : 'normal',
+        sweat: state.phase === 'AWKWARD_SILENCE' || pax.sweat > 0.45 || paxCount >= 3
+      });
+
+      // 常駐している乗客たちの頭上にも、人数が溜まるほど交互に小さな「・・・」吹き出しが浮かんで気まずい空気の蓄積が見える！
+      const bubbleWave = Math.sin(state.time * 1.8 + idx * 1.7);
+      if ((state.phase === 'AWKWARD_SILENCE' && state.phaseTimer > 0.55) || (paxCount >= 2 && bubbleWave > 0.45)) {
+        const bx = pax.x + pax.lookDir * 14;
+        const by = pax.y - 178 + Math.sin(state.time * 3 + idx) * 3;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx.strokeStyle = '#a2d2ff';
+        ctx.lineWidth = 2;
+        roundRectPath(bx - 26, by - 14, 52, 26, 13);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#5c677d';
+        for (let d = -1; d <= 1; d++) {
+          ctx.beginPath();
+          ctx.arc(bx + d * 12, by - 1, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    });
+
+    // 床に溜まっていく荷物たち
+    const sortedLug = [...state.cabinLuggages].sort((a, b) => a.y - b.y);
+    sortedLug.forEach((lug) => {
+      drawLuggage(lug.kind, lug.x, lug.y - lug.bounce * 8, 1.02);
+    });
+  }
+
+  // パーティクル描画（扉閉まり矢印・星・花びら・リング・ため息）
+  function drawParticles() {
+    state.particles.forEach((pt) => {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, pt.life);
+      ctx.translate(pt.x, pt.y);
+      ctx.fillStyle = pt.color;
+      ctx.strokeStyle = pt.color;
+
+      if (pt.kind === 'ring') {
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, (1 - pt.life) * 38 + 10, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (pt.kind === 'chevronR' || pt.kind === 'chevronL') {
+        const dir = pt.kind === 'chevronR' ? 1 : -1;
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-10 * dir, -14);
+        ctx.lineTo(6 * dir, 0);
+        ctx.lineTo(-10 * dir, 14);
+        ctx.stroke();
+      } else if (pt.kind === 'petal') {
+        ctx.rotate(pt.rot + state.time * 3);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, pt.size, pt.size * 0.55, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pt.kind === 'sigh') {
+        ctx.beginPath();
+        ctx.arc(0, 0, pt.size * 0.9, 0, Math.PI * 2);
+        ctx.arc(10, -4, pt.size * 0.6, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.rotate(pt.rot + state.time * 2);
+        ctx.beginPath();
+        for (let k = 0; k < 5; k++) {
+          const a1 = k * Math.PI * 0.4;
+          const a2 = a1 + Math.PI * 0.2;
+          ctx.lineTo(Math.cos(a1) * pt.size, Math.sin(a1) * pt.size);
+          ctx.lineTo(Math.cos(a2) * pt.size * 0.45, Math.sin(a2) * pt.size * 0.45);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+  }
+
+  // =========================================================
+  // レンダリング＆メインループ
+  // =========================================================
+  function render() {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+    ctx.setTransform(
+      viewScale * dpr, 0,
+      0, viewScale * dpr,
+      viewOffsetX * dpr, viewOffsetY * dpr
+    );
+
+    // 1. 明るい百貨店の奥行きある廊下・売り場14アイテム・開始直後から大きく迫るランナー
+    drawDepartmentStoreHall();
+    // 2. 閉ボタンを押すたび左右から少しずつ閉まる動きがクッキリ見える明るい扉と小窓の顔
+    drawElevatorDoors();
+    // 3. 明るいエレベーター室内・細く明るく大きな顔が並ぶコレクション帯・コンパクト操作パネル
+    drawElevatorCabinAndUI();
+    // 4. エレベーター内にどんどん溜まる気まずい相乗り乗客たちと沈黙の空気
+    drawCabinPassengersAndAwkwardSilence();
+    // 5. パーティクルエフェクト
+    drawParticles();
+
+    ctx.restore();
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTimestamp) / 1000));
+    lastTimestamp = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
