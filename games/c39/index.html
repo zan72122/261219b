@@ -1,0 +1,2653 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>ベッドの したの おてて</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #050611;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  // iPad Pro 2020 Landscape Logical Canvas
+  const W = 1280;
+  const H = 880;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    canvas.width = Math.round(vw * dpr);
+    canvas.height = Math.round(vh * dpr);
+    viewScale = Math.min(vw / W, vh / H);
+    viewOffsetX = (vw - W * viewScale) * 0.5;
+    viewOffsetY = (vh - H * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // =========================================================================
+  // WebAudio Procedural Gentle Sound (優しい音だけ・大きな音や怖い音は禁止)
+  // =========================================================================
+  let audioCtx = null;
+  let masterGain = null;
+  let soundEnabled = true;
+  let lastPulseAudio = 0;
+
+  function ensureAudio() {
+    if (!soundEnabled) return;
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.22;
+      masterGain.connect(audioCtx.destination);
+    }
+    if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function playSoftNote(freq, dur = 0.55, type = 'sine', vol = 0.14, delay = 0, endFreq = 0) {
+    if (!soundEnabled || !audioCtx || !masterGain) return;
+    const t0 = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
+    const flt = audioCtx.createBiquadFilter();
+    const g = audioCtx.createGain();
+
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    if (endFreq > 0) {
+      osc.frequency.exponentialRampToValueAtTime(endFreq, t0 + dur);
+    }
+
+    flt.type = 'lowpass';
+    flt.frequency.setValueAtTime(1150, t0);
+
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(vol, t0 + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    osc.connect(flt);
+    flt.connect(g);
+    g.connect(masterGain);
+
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.05);
+  }
+
+  function playClaspChime(count) {
+    ensureAudio();
+    const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66];
+    const b = count % 4;
+    playSoftNote(scale[b], 0.65, 'sine', 0.15, 0);
+    playSoftNote(scale[b + 2], 0.75, 'triangle', 0.11, 0.09);
+    playSoftNote(scale[b + 3], 0.85, 'sine', 0.09, 0.18);
+  }
+
+  function playChainEcho(idx) {
+    if (!soundEnabled || !audioCtx) return;
+    const notes = [587.33, 659.25, 783.99, 880.0, 987.77, 1046.5, 1174.66];
+    playSoftNote(notes[idx % notes.length], 0.42, 'sine', 0.05, idx * 0.065);
+  }
+
+  function playReleaseChime() {
+    if (!soundEnabled || !audioCtx) return;
+    playSoftNote(659.25, 0.35, 'sine', 0.11, 0);
+    playSoftNote(523.25, 0.5, 'triangle', 0.09, 0.08);
+  }
+
+  function playStageMusic(st) {
+    if (!soundEnabled || !audioCtx) return;
+    if (st === 2) {
+      playSoftNote(392.0, 0.75, 'triangle', 0.11, 0);
+      playSoftNote(587.33, 0.85, 'sine', 0.09, 0.12);
+    } else if (st === 3) {
+      playSoftNote(440.0, 0.7, 'sine', 0.11, 0, 329.63);
+      playSoftNote(659.25, 0.8, 'triangle', 0.08, 0.14, 493.88);
+    } else if (st === 4) {
+      [523.25, 659.25, 783.99, 987.77].forEach((f, i) => {
+        playSoftNote(f, 0.85, 'sine', 0.09, i * 0.09);
+      });
+    } else if (st === 5) {
+      [587.33, 739.99, 880.0, 1174.66].forEach((f, i) => {
+        playSoftNote(f, 0.95, 'sine', 0.095, i * 0.08);
+      });
+    }
+  }
+
+  function playToyTone(idx) {
+    ensureAudio();
+    const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+    playSoftNote(notes[idx % notes.length], 0.36, 'triangle', 0.11, 0);
+  }
+
+  function updateDokiDokiPulse(nowSec, closeness) {
+    if (!soundEnabled || !audioCtx || closeness < 0.2) return;
+    const interval = 0.82 - closeness * 0.3;
+    if (nowSec - lastPulseAudio >= interval) {
+      lastPulseAudio = nowSec;
+      const v = 0.032 + closeness * 0.045;
+      playSoftNote(116, 0.18, 'sine', v, 0, 94);
+      playSoftNote(130, 0.16, 'sine', v * 0.75, 0.15, 102);
+    }
+  }
+
+  // =========================================================================
+  // 4+ Time Stages (短い遊び1〜2分でも逆さまの部屋で黒い手になるまで確実に届く速さ)
+  // =========================================================================
+  const STAGE = {
+    EARLY_NIGHT: 1,      // (1) 夜のはじめ：ベッドの下から大きな黒い手がゆっくり顔を出して伸縮する
+    MIDNIGHT: 2,         // (2) 真夜中：黒い手が長く伸びて子どもの手の近くまで迫る
+    DARK_TUNNEL: 3,      // (3) 暗闇の奥への移動：手をつないだままベッドの下の暗がりへ引き込まれ回転
+    UPSIDE_DOWN: 4,      // (4) 上下逆さまの部屋：家具が天井に貼りつき、今度は自分の指が大きな黒い手になる
+    SHADOW_FESTIVAL: 5   // (5) 影の友だちの共鳴：友だちが増えて喜んだあと新しい夜へ巡る
+  };
+
+  let stage = STAGE.EARLY_NIGHT;
+  let stageTimer = 0;
+  let isClasped = false;
+  let claspHoldTime = 0;
+  let pullDepth = 0;        // 0..1 pull into under-bed darkness
+  let tunnelProgress = 0;   // 0..1 travel through deep dark & 180 deg room flip
+  let festivalProgress = 0; // 0..1 celebration & return
+  let worldFlip = 0;        // 0 = normal bedroom, Math.PI = upside-down bedroom
+  let midnightBlend = 0;    // 0..1 night depth
+
+  // =========================================================================
+  // Accumulation (a): 天井にはっきり残って溜まる「星の跡」コレクション
+  // Starts with 0 glowing gold star traces; every hand-clasp flies a vivid star up to the ceiling band!
+  // =========================================================================
+  const MAX_VISIBLE_STAR_SLOTS = 12;
+  const starTraces = []; // Each entry: { slotX, slotY, fromX, fromY, flyT, r, phase }
+  let totalClaspCount = 0;
+
+  function getStarSlotPosition(idx) {
+    // Neat, unmistakable glowing constellation rail across the ceiling band (y: 34..76)
+    const col = idx % 12;
+    const row = Math.floor(idx / 12);
+    const baseX = 165 + col * 78 + (row % 2) * 24;
+    const baseY = 44 + (col % 2) * 18 + Math.min(row, 2) * 12;
+    return { x: baseX, y: baseY };
+  }
+
+  // =========================================================================
+  // Accumulation (b): 部屋の端（左右の床際／逆さま部屋の両脇）に並んで増えていく「影の友だちコレクション」(8体)
+  // Unmistakably lined up along the left & right edges of the room so children immediately see their collection!
+  // =========================================================================
+  const shadowFriends = [
+    { id: 'tophat',    side: 'L', slotX: 64,   slotY: 798, unlocked: false, level: 0, wave: 0, label: 0 },
+    { id: 'bunny',     side: 'L', slotX: 146,  slotY: 806, unlocked: false, level: 0, wave: 0, label: 1 },
+    { id: 'owl',       side: 'L', slotX: 228,  slotY: 812, unlocked: false, level: 0, wave: 0, label: 2 },
+    { id: 'lantern',   side: 'L', slotX: 310,  slotY: 816, unlocked: false, level: 0, wave: 0, label: 3 },
+    { id: 'cat',       side: 'R', slotX: 970,  slotY: 816, unlocked: false, level: 0, wave: 0, label: 4 },
+    { id: 'crownfrog', side: 'R', slotX: 1052, slotY: 812, unlocked: false, level: 0, wave: 0, label: 5 },
+    { id: 'mothcape',  side: 'R', slotX: 1134, slotY: 806, unlocked: false, level: 0, wave: 0, label: 6 },
+    { id: 'fox',       side: 'R', slotX: 1216, slotY: 798, unlocked: false, level: 0, wave: 0, label: 7 }
+  ];
+  let unlockedFriendsCount = 0;
+
+  // =========================================================================
+  // Base Stars: 28 Sky Stars in Window + Shooting Star (20個以上)
+  // =========================================================================
+  const skyStars = [];
+  for (let i = 0; i < 28; i++) {
+    skyStars.push({
+      x: 365 + ((i * 67) % 256),
+      y: 156 + ((i * 53 + Math.floor(i / 4) * 19) % 196),
+      r: 1.7 + (i % 3) * 0.95,
+      phase: i * 0.85,
+      speed: 1.3 + (i % 4) * 0.45
+    });
+  }
+  const shootingStar = { active: false, x: 0, y: 0, vx: 0, vy: 0, life: 0, timer: 4.0 };
+
+  // =========================================================================
+  // 15 Animated Toys (おもちゃ12個以上 — 放置中も揺れ続け、タップでも弾む)
+  // =========================================================================
+  const toys = [
+    { id: 'teddy',      x: 662,  y: 534, r: 28, bounce: 0, phase: 0.2 }, // 1. くまのぬいぐるみ
+    { id: 'blocks',     x: 356,  y: 718, r: 26, bounce: 0, phase: 1.1 }, // 2. 積み木の塔
+    { id: 'train',      x: 458,  y: 746, r: 30, bounce: 0, phase: 2.0 }, // 3. 機関車（左右にコトコト動く）
+    { id: 'ball',       x: 566,  y: 762, r: 22, bounce: 0, phase: 0.7 }, // 4. ゴムまり（コロコロ転がる）
+    { id: 'robot',      x: 248,  y: 428, r: 22, bounce: 0, phase: 1.7 }, // 5. ぜんまいロボット
+    { id: 'bunnyDoll',  x: 1102, y: 492, r: 24, bounce: 0, phase: 2.6 }, // 6. うさぎ人形
+    { id: 'xylophone',  x: 398,  y: 778, r: 28, bounce: 0, phase: 3.1 }, // 7. 木琴
+    { id: 'rolyOwl',    x: 992,  y: 548, r: 20, bounce: 0, phase: 0.5 }, // 8. 起き上がりこぼしフクロウ
+    { id: 'popupBook',  x: 515,  y: 798, r: 28, bounce: 0, phase: 1.4 }, // 9. 飛び出す絵本
+    { id: 'sailboat',   x: 205,  y: 346, r: 22, bounce: 0, phase: 2.3 }, // 10. ヨット
+    { id: 'musicBox',   x: 444,  y: 522, r: 20, bounce: 0, phase: 3.8 }, // 11. 星のオルゴール
+    { id: 'ringToss',   x: 1028, y: 726, r: 25, bounce: 0, phase: 4.2 }, // 12. 輪投げ
+    { id: 'airplane',   x: 266,  y: 264, r: 24, bounce: 0, phase: 0.9 }, // 13. プロペラ飛行機
+    { id: 'dino',       x: 288,  y: 672, r: 24, bounce: 0, phase: 2.9 }, // 14. 恐竜人形
+    { id: 'telescope',  x: 572,  y: 508, r: 24, bounce: 0, phase: 1.9 }  // 15. 望遠鏡
+  ];
+
+  // =========================================================================
+  // Chain Reaction Shadow Hands from Nearby Furniture (手をつなぐと連鎖で伸びる影の手)
+  // =========================================================================
+  const chainShadows = [
+    { ox: 132,  oy: 472, tx: 228,  ty: 505, reach: 0, delay: 0.00 },
+    { ox: 284,  oy: 618, tx: 376,  ty: 590, reach: 0, delay: 0.07 },
+    { ox: 300,  oy: 458, tx: 388,  ty: 486, reach: 0, delay: 0.14 },
+    { ox: 496,  oy: 646, tx: 572,  ty: 660, reach: 0, delay: 0.10 },
+    { ox: 632,  oy: 388, tx: 688,  ty: 448, reach: 0, delay: 0.18 },
+    { ox: 992,  oy: 676, tx: 904,  ty: 690, reach: 0, delay: 0.09 },
+    { ox: 1108, oy: 680, tx: 1006, ty: 692, reach: 0, delay: 0.16 }
+  ];
+  let chainWaveTimer = 0;
+  let chainBurstActive = false;
+
+  // Particles, Ripples & Dark Tunnel Floating Curiosities
+  const particles = [];
+  const ripples = [];
+  const tunnelMotifs = [];
+  for (let i = 0; i < 30; i++) {
+    tunnelMotifs.push({
+      x: (Math.random() - 0.5) * 1160,
+      y: Math.random() * 1100 - 550,
+      z: 0.45 + Math.random() * 0.85,
+      kind: i % 4,
+      rot: Math.random() * Math.PI * 2,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+
+  // =========================================================================
+  // Bed & Hand Coordinates (大きくはっきり見える配置)
+  // Bed positioned prominently right-of-center so under-bed cavern & hands are huge and unmistakable
+  // =========================================================================
+  // Bed frame spans x: 635..965, mattress top ~ y: 535, deep dark cavern under bed ~ y: 648..720
+  const CHILD_SHOULDER = { x: 785, y: 546 };     // Warm hand anchor on cozy blanket
+  const CHILD_IDLE_HAND = { x: 765, y: 590 };    // Dangling warm hand default spot
+  const UNDER_BED_CAVERN = { x: 790, y: 696 };   // Deep under-bed shadow origin
+
+  const pointer = {
+    active: false,
+    id: null,
+    x: CHILD_IDLE_HAND.x,
+    y: CHILD_IDLE_HAND.y
+  };
+
+  const playerHand = { x: CHILD_IDLE_HAND.x, y: CHILD_IDLE_HAND.y };
+  const targetHand = { x: UNDER_BED_CAVERN.x, y: 650 };
+  let ribbonPhase = 0;
+
+  function clientToLogical(cx, cy) {
+    return {
+      x: (cx - viewOffsetX) / viewScale,
+      y: (cy - viewOffsetY) / viewScale
+    };
+  }
+
+  function checkSoundIconTap(lx, ly) {
+    const bx = W - 48;
+    const by = 44;
+    if (Math.hypot(lx - bx, ly - by) <= 28) {
+      soundEnabled = !soundEnabled;
+      if (soundEnabled) {
+        ensureAudio();
+        playSoftNote(659.25, 0.25, 'sine', 0.1);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function checkToyTap(lx, ly) {
+    const cos = Math.cos(-worldFlip);
+    const sin = Math.sin(-worldFlip);
+    const dx = lx - W * 0.5;
+    const dy = ly - H * 0.5;
+    const rx = W * 0.5 + dx * cos - dy * sin;
+    const ry = H * 0.5 + dx * sin + dy * cos;
+
+    for (let i = 0; i < toys.length; i++) {
+      const t = toys[i];
+      if (Math.hypot(rx - t.x, ry - t.y) <= t.r + 18) {
+        t.bounce = 1.0;
+        playToyTone(i);
+        spawnSparkles(lx, ly, '#ffe59e', 6);
+        return;
+      }
+    }
+  }
+
+  function checkShadowFriendTap(lx, ly) {
+    for (let i = 0; i < shadowFriends.length; i++) {
+      const sf = shadowFriends[i];
+      if (!sf.unlocked) continue;
+      const pos = getShadowFriendScreenPos(sf);
+      if (Math.hypot(lx - pos.x, ly - pos.y) <= 42) {
+        sf.wave = 1.5;
+        playToyTone(i + 2);
+        spawnSparkles(pos.x, pos.y - 10, '#d2bfff', 7);
+        return;
+      }
+    }
+  }
+
+  function onPointerDown(clientX, clientY, id) {
+    ensureAudio();
+    const pt = clientToLogical(clientX, clientY);
+    if (checkSoundIconTap(pt.x, pt.y)) return;
+
+    if (!pointer.active) {
+      pointer.active = true;
+      pointer.id = id;
+      pointer.x = Math.max(40, Math.min(W - 40, pt.x));
+      pointer.y = Math.max(40, Math.min(H - 40, pt.y));
+      checkToyTap(pt.x, pt.y);
+      checkShadowFriendTap(pt.x, pt.y);
+    }
+  }
+
+  function onPointerMove(clientX, clientY, id) {
+    if (!pointer.active || (pointer.id !== null && id !== pointer.id)) return;
+    const pt = clientToLogical(clientX, clientY);
+    pointer.x = Math.max(40, Math.min(W - 40, pt.x));
+    pointer.y = Math.max(40, Math.min(H - 40, pt.y));
+  }
+
+  function onPointerUp(id) {
+    if (!pointer.active) return;
+    if (pointer.id !== null && id !== undefined && id !== pointer.id) return;
+    pointer.active = false;
+    pointer.id = null;
+
+    if (isClasped) {
+      releaseHands(true);
+    }
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    onPointerDown(e.clientX, e.clientY, e.pointerId);
+  }, { passive: false });
+
+  window.addEventListener('pointermove', (e) => {
+    if (pointer.active) e.preventDefault();
+    onPointerMove(e.clientX, e.clientY, e.pointerId);
+  }, { passive: false });
+
+  window.addEventListener('pointerup', (e) => onPointerUp(e.pointerId));
+  window.addEventListener('pointercancel', (e) => onPointerUp(e.pointerId));
+
+  canvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    if (e.changedTouches.length > 0 && !pointer.active) {
+      const t = e.changedTouches[0];
+      onPointerDown(t.clientX, t.clientY, t.identifier);
+    }
+  }, { passive: false });
+
+  window.addEventListener('touchmove', (e) => {
+    if (pointer.active) e.preventDefault();
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      onPointerMove(t.clientX, t.clientY, t.identifier);
+    }
+  }, { passive: false });
+
+  window.addEventListener('touchend', (e) => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      onPointerUp(e.changedTouches[i].identifier);
+    }
+  });
+
+  // =========================================================================
+  // Accumulations, Chain Reactions & Fast Stage Progression
+  // =========================================================================
+  function spawnSparkles(x, y, color, count = 10) {
+    for (let i = 0; i < count; i++) {
+      const a = (Math.PI * 2 * i) / count + Math.random() * 0.5;
+      const spd = 35 + Math.random() * 105;
+      particles.push({
+        x, y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 20,
+        r: 3 + Math.random() * 4.5,
+        color,
+        life: 1.0,
+        decay: 0.72 + Math.random() * 0.5
+      });
+    }
+  }
+
+  function addStarTraceToCeiling(fromScreenX, fromScreenY) {
+    const idx = totalClaspCount;
+    totalClaspCount++;
+    const slot = getStarSlotPosition(idx % 24);
+    if (starTraces.length < 24) {
+      starTraces.push({
+        slotX: slot.x,
+        slotY: slot.y,
+        fromX: fromScreenX,
+        fromY: fromScreenY,
+        flyT: 0,
+        r: 9.5 + (idx % 3) * 1.5,
+        phase: Math.random() * Math.PI * 2,
+        tier: 1
+      });
+    } else {
+      // Upgrade existing star trace brightness & size
+      const target = starTraces[idx % starTraces.length];
+      target.fromX = fromScreenX;
+      target.fromY = fromScreenY;
+      target.flyT = 0;
+      target.tier++;
+      target.r = Math.min(16, target.r + 1.5);
+    }
+  }
+
+  function unlockNextShadowFriend(claspX, claspY) {
+    if (unlockedFriendsCount < shadowFriends.length) {
+      const sf = shadowFriends[unlockedFriendsCount];
+      sf.unlocked = true;
+      sf.wave = 1.8;
+      unlockedFriendsCount++;
+      const pos = getShadowFriendScreenPos(sf);
+      spawnSparkles(pos.x, pos.y - 20, '#d8c4ff', 20);
+      // Flying ribbon trail from clasped hands to the newly arrived Shadow Friend!
+      for (let k = 0; k < 10; k++) {
+        const u = k / 10;
+        particles.push({
+          x: claspX + (pos.x - claspX) * u,
+          y: claspY + (pos.y - claspY) * u,
+          vx: (Math.random() - 0.5) * 30,
+          vy: -20 - Math.random() * 25,
+          r: 4,
+          color: '#e6d6ff',
+          life: 1.0,
+          decay: 0.9
+        });
+      }
+    } else {
+      const sf = shadowFriends[totalClaspCount % shadowFriends.length];
+      sf.level++;
+      sf.wave = 1.8;
+      const pos = getShadowFriendScreenPos(sf);
+      spawnSparkles(pos.x, pos.y - 25, '#ffe799', 18);
+    }
+  }
+
+  function triggerShadowChain(cx, cy) {
+    chainBurstActive = true;
+    chainWaveTimer = 0;
+    ripples.push({ x: cx, y: cy, r: 20, maxR: 580, alpha: 0.8, color: '#b69eff' });
+
+    const count = Math.min(chainShadows.length, 3 + Math.floor(totalClaspCount * 0.7));
+    for (let i = 0; i < count; i++) {
+      playChainEcho(i);
+    }
+    for (let i = 0; i < shadowFriends.length; i++) {
+      if (shadowFriends[i].unlocked) shadowFriends[i].wave = 1.5;
+    }
+  }
+
+  function claspHandsNow() {
+    if (isClasped) return;
+    isClasped = true;
+    claspHoldTime = 0;
+
+    const mx = (playerHand.x + targetHand.x) * 0.5;
+    const my = (playerHand.y + targetHand.y) * 0.5;
+
+    // 1. Add unmistakable Star Trace flying up to the ceiling constellation rail!
+    addStarTraceToCeiling(mx, my);
+    // 2. Add a Shadow Friend to the room-edge collection so both accumulations visibly grow!
+    unlockNextShadowFriend(mx, my);
+
+    playClaspChime(totalClaspCount);
+    triggerShadowChain(mx, my);
+    spawnSparkles(mx, my, '#ffe299', 16);
+  }
+
+  function releaseHands(byPlayerRelease) {
+    const prevStage = stage;
+    isClasped = false;
+    chainBurstActive = false;
+
+    if (byPlayerRelease) {
+      playReleaseChime();
+      const safeSpot = getSafeAnchorScreen();
+      for (let i = 0; i < 9; i++) {
+        const u = i / 9;
+        particles.push({
+          x: playerHand.x + (safeSpot.x - playerHand.x) * u,
+          y: playerHand.y + (safeSpot.y - playerHand.y) * u,
+          vx: (safeSpot.x - playerHand.x) * 0.8,
+          vy: (safeSpot.y - playerHand.y) * 0.8,
+          r: 4,
+          color: stage >= STAGE.UPSIDE_DOWN ? '#c6b0ff' : '#ffd98e',
+          life: 0.9,
+          decay: 1.5
+        });
+      }
+    }
+
+    // Fast progression even on brief clasp-and-release:
+    // Clasping once in Stage 1 advances immediately to Stage 2 (Midnight) when released!
+    if (prevStage === STAGE.EARLY_NIGHT) {
+      changeStage(STAGE.MIDNIGHT);
+      pullDepth = 0;
+    } else if (prevStage === STAGE.MIDNIGHT) {
+      pullDepth = 0;
+    } else if (prevStage === STAGE.DARK_TUNNEL && tunnelProgress < 0.7) {
+      // Letting go mid-tunnel safely floats you back up to your cozy bed!
+      changeStage(STAGE.MIDNIGHT);
+      pullDepth = 0;
+      tunnelProgress = 0;
+      worldFlip = 0;
+    }
+  }
+
+  function changeStage(next) {
+    if (stage === next) return;
+    stage = next;
+    stageTimer = 0;
+    playStageMusic(next);
+  }
+
+  function getSafeAnchorScreen() {
+    if (stage === STAGE.UPSIDE_DOWN || stage === STAGE.SHADOW_FESTIVAL) {
+      // Upside-down bed cavern is near top-left-center: (W - 790, H - 696) = (490, 184)
+      return { x: W - UNDER_BED_CAVERN.x, y: 205 };
+    }
+    return { x: CHILD_SHOULDER.x, y: CHILD_SHOULDER.y + 18 };
+  }
+
+  function getShadowFriendScreenPos(sf) {
+    // Lined up neatly along the bottom-left and bottom-right edges of the screen in both normal & upside-down rooms!
+    return { x: sf.slotX, y: sf.slotY };
+  }
+
+  // =========================================================================
+  // Update Loop (欠陥2解消: 放置でも黒い手が大きく伸び縮みして子どもの手に迫り、月明かり・影・おもちゃが常に動く)
+  // =========================================================================
+  let lastNow = performance.now();
+  let elapsed = 0;
+
+  function update(dt) {
+    elapsed += dt;
+    stageTimer += dt;
+    ribbonPhase += dt * 3.4;
+
+    // Accumulation effect: more Star Traces make the black hand stretch slightly livelier & bolder
+    const starSpeedBoost = 1 + Math.min(totalClaspCount, 14) * 0.06;
+    const starReachBonus = Math.min(totalClaspCount, 12) * 3.5;
+
+    // Even in idle without touching, after 12 seconds Early Night deepens toward Midnight naturally,
+    // and immediately deepens on first clasp!
+    if (stage === STAGE.EARLY_NIGHT && stageTimer > 14 && !isClasped) {
+      changeStage(STAGE.MIDNIGHT);
+    }
+
+    const targetMidnight = (stage === STAGE.EARLY_NIGHT) ? 0.15 : 1.0;
+    midnightBlend += (targetMidnight - midnightBlend) * Math.min(1, dt * 1.6);
+
+    // Update window shooting star
+    shootingStar.timer -= dt;
+    if (!shootingStar.active && shootingStar.timer <= 0) {
+      shootingStar.active = true;
+      shootingStar.x = 380 + Math.random() * 110;
+      shootingStar.y = 162 + Math.random() * 55;
+      shootingStar.vx = 140 + Math.random() * 45;
+      shootingStar.vy = 68 + Math.random() * 28;
+      shootingStar.life = 1.0;
+      shootingStar.timer = 8 + Math.random() * 7;
+    }
+    if (shootingStar.active) {
+      shootingStar.x += shootingStar.vx * dt;
+      shootingStar.y += shootingStar.vy * dt;
+      shootingStar.life -= dt * 1.3;
+      if (shootingStar.life <= 0) shootingStar.active = false;
+    }
+
+    // Update toys bounce
+    for (let i = 0; i < toys.length; i++) {
+      if (toys[i].bounce > 0) {
+        toys[i].bounce = Math.max(0, toys[i].bounce - dt * 2.2);
+      }
+    }
+
+    // Update ceiling Star Traces fly-in animation
+    for (let i = 0; i < starTraces.length; i++) {
+      if (starTraces[i].flyT < 1) {
+        starTraces[i].flyT = Math.min(1, starTraces[i].flyT + dt * 1.5);
+      }
+    }
+
+    // Update Shadow Friends wave animation
+    for (let i = 0; i < shadowFriends.length; i++) {
+      if (shadowFriends[i].wave > 0) {
+        shadowFriends[i].wave = Math.max(0, shadowFriends[i].wave - dt * 0.85);
+      }
+    }
+
+    // Update particles & ripples
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= p.decay * dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const rp = ripples[i];
+      rp.r += (rp.maxR - rp.r) * dt * 2.6;
+      rp.alpha -= dt * 0.65;
+      if (rp.alpha <= 0) ripples.splice(i, 1);
+    }
+
+    // -----------------------------------------------------------------------
+    // Stage-Specific Hand Movement & Fast 1-2 Min Progression Loop
+    // -----------------------------------------------------------------------
+    if (stage === STAGE.EARLY_NIGHT || stage === STAGE.MIDNIGHT) {
+      worldFlip += (0 - worldFlip) * Math.min(1, dt * 6);
+
+      // Player's warm hand: follows finger drag smoothly, or sways gently dangling off bed in idle
+      if (!isClasped) {
+        const idleWarmX = CHILD_IDLE_HAND.x + Math.sin(elapsed * 1.25) * 14;
+        const idleWarmY = CHILD_IDLE_HAND.y + Math.cos(elapsed * 1.6) * 11;
+        const destPX = pointer.active ? pointer.x : idleWarmX;
+        const destPY = pointer.active ? pointer.y : idleWarmY;
+        playerHand.x += (destPX - playerHand.x) * Math.min(1, dt * (pointer.active ? 15 : 5.5));
+        playerHand.y += (destPY - playerHand.y) * Math.min(1, dt * (pointer.active ? 15 : 5.5));
+
+        // 欠陥1 & 欠陥2解消:
+        // Black hand stretches & retracts dramatically on a clear cycle even with ZERO input!
+        // It creeps out from under the bed (y=696), curves UP toward the child's dangling hand (y~612),
+        // hovers enticingly close while wiggling fingers, then slowly retreats a bit and reaches again!
+        const isMidnight = (stage === STAGE.MIDNIGHT);
+        const rawWave = Math.sin(elapsed * 0.78 * starSpeedBoost);
+        // Smooth asymmetric reach curve: lingers near peak reach so child sees fingers clearly & gets tempted
+        const stretchCycle = Math.pow(rawWave * 0.5 + 0.5, 0.75); // 0..1
+        const minOut = isMidnight ? 58 : 42;
+        const maxOut = isMidnight ? (126 + starReachBonus) : (88 + starReachBonus * 0.6);
+        const reachDist = minOut + stretchCycle * (maxOut - minOut);
+
+        // Aim gently toward player's warm hand horizontally & vertically (stops just shy in idle so player chooses to clasp!)
+        const swayX = Math.sin(elapsed * 0.52) * 46 + Math.cos(elapsed * 1.1) * 14;
+        const towardChildX = (playerHand.x - UNDER_BED_CAVERN.x) * (0.45 + stretchCycle * 0.35);
+        let targetBX = UNDER_BED_CAVERN.x + towardChildX + swayX * (1 - stretchCycle * 0.5);
+        let targetBY = UNDER_BED_CAVERN.y - reachDist;
+
+        // Keep safe thrilling gap in pure idle so it never auto-grabs without player choosing to touch/drag!
+        if (!pointer.active) {
+          const minIdleY = playerHand.y + (isMidnight ? 48 : 66);
+          if (targetBY < minIdleY) targetBY = minIdleY;
+        } else {
+          // Player IS touching/dragging: black hand leans eagerly closer toward finger!
+          const d = Math.hypot(playerHand.x - targetBX, playerHand.y - targetBY);
+          if (d < 260) {
+            const pull = (1 - d / 260) * (isMidnight ? 46 : 30);
+            const ang = Math.atan2(playerHand.y - targetBY, playerHand.x - targetBX);
+            targetBX += Math.cos(ang) * pull;
+            targetBY += Math.sin(ang) * pull;
+          }
+        }
+
+        pullDepth = Math.max(0, pullDepth - dt * 2.5);
+        targetHand.x += (targetBX - targetHand.x) * Math.min(1, dt * 5.2 * starSpeedBoost);
+        targetHand.y += (targetBY - targetHand.y) * Math.min(1, dt * 5.2 * starSpeedBoost);
+
+        const distHands = Math.hypot(playerHand.x - targetHand.x, playerHand.y - targetHand.y);
+        updateDokiDokiPulse(elapsed, Math.max(0, 1 - distHands / 220));
+
+        // Forgiving, generous clasp radius (no precision needed for a 5-year-old)
+        if (pointer.active && distHands < 92) {
+          claspHandsNow();
+        }
+      } else {
+        // HANDS ARE CLASPED!
+        claspHoldTime += dt;
+
+        // Player can ALWAYS let go by lifting finger OR dragging back up toward the bed!
+        const pullBackDist = Math.hypot(pointer.x - targetHand.x, pointer.y - targetHand.y);
+        if (!pointer.active || (pointer.y < targetHand.y - 135 && pullBackDist > 145)) {
+          releaseHands(true);
+          return;
+        }
+
+        // Fast, exciting progression (reaches upside-down room in ~4 seconds of holding, easily within 1-2 min play!)
+        if (stage === STAGE.EARLY_NIGHT) {
+          pullDepth = Math.min(0.4, claspHoldTime * 0.45);
+          targetHand.y += (646 + pullDepth * 40 - targetHand.y) * Math.min(1, dt * 5);
+          playerHand.x += (targetHand.x - playerHand.x) * Math.min(1, dt * 14);
+          playerHand.y += (targetHand.y - 12 - playerHand.y) * Math.min(1, dt * 14);
+
+          if (claspHoldTime >= 0.85) {
+            changeStage(STAGE.MIDNIGHT);
+            claspHoldTime = 0;
+            triggerShadowChain(targetHand.x, targetHand.y);
+          }
+        } else {
+          // Stage 2 (Midnight) -> pulled steadily under the bed into Stage 3 (Dark Tunnel) in ~1.5s!
+          pullDepth = Math.min(1, pullDepth + dt * 0.68);
+          const destX = UNDER_BED_CAVERN.x + (pointer.x - UNDER_BED_CAVERN.x) * (1 - pullDepth) * 0.3;
+          const destY = 635 + pullDepth * 76;
+          targetHand.x += (destX - targetHand.x) * Math.min(1, dt * 6.5);
+          targetHand.y += (destY - targetHand.y) * Math.min(1, dt * 6.5);
+          playerHand.x = targetHand.x;
+          playerHand.y = targetHand.y - 10;
+
+          updateDokiDokiPulse(elapsed, 0.6 + pullDepth * 0.4);
+
+          if (pullDepth >= 1.0) {
+            changeStage(STAGE.DARK_TUNNEL);
+            tunnelProgress = 0;
+            spawnSparkles(targetHand.x, targetHand.y, '#c8b3ff', 20);
+          }
+        }
+      }
+    } else if (stage === STAGE.DARK_TUNNEL) {
+      // Stage 3: 暗闇の奥への移動 -> 家具が天井に貼りついた上下逆さまの部屋へ (~2.0 seconds!)
+      if (pointer.active) {
+        tunnelProgress = Math.min(1, tunnelProgress + dt * 0.56);
+        const cx = W * 0.5 + (pointer.x - W * 0.5) * 0.35;
+        const cy = H * 0.5 + (pointer.y - H * 0.5) * 0.3;
+        playerHand.x += (cx - playerHand.x) * Math.min(1, dt * 8);
+        playerHand.y += (cy - playerHand.y) * Math.min(1, dt * 8);
+        targetHand.x = playerHand.x;
+        targetHand.y = playerHand.y + 12;
+      } else {
+        // Released finger during tunnel: before 65% floats safely back to normal bedroom; past 65% completes arrival!
+        if (tunnelProgress < 0.65) {
+          tunnelProgress -= dt * 0.75;
+          if (tunnelProgress <= 0) {
+            tunnelProgress = 0;
+            worldFlip = 0;
+            changeStage(STAGE.MIDNIGHT);
+            playReleaseChime();
+          }
+        } else {
+          tunnelProgress = Math.min(1, tunnelProgress + dt * 0.68);
+        }
+      }
+
+      const rotT = Math.max(0, Math.min(1, (tunnelProgress - 0.25) / 0.75));
+      worldFlip = rotT * rotT * (3 - 2 * rotT) * Math.PI;
+
+      if (tunnelProgress >= 1.0) {
+        worldFlip = Math.PI;
+        isClasped = false;
+        changeStage(STAGE.UPSIDE_DOWN);
+        // Place player's new LARGE BLACK HAND prominently in center-upper area below the ceiling-stuck bed!
+        playerHand.x = W - UNDER_BED_CAVERN.x;
+        playerHand.y = 470;
+        targetHand.x = W - CHILD_IDLE_HAND.x;
+        targetHand.y = H - CHILD_IDLE_HAND.y + 35;
+        spawnSparkles(playerHand.x, playerHand.y, '#d6c2ff', 22);
+      }
+    } else if (stage === STAGE.UPSIDE_DOWN) {
+      // Stage 4: 上下逆さまの子ども部屋 — 家具はすべて天井に貼りつき、自分の手が「大きな黒い手」になる！
+      worldFlip = Math.PI;
+      const ceilBedChildX = W - CHILD_SHOULDER.x; // ~495
+      const ceilBedChildY = H - CHILD_SHOULDER.y; // ~334
+
+      // Child's warm hand dangles DOWN from the ceiling-stuck bed, stretching & shrinking curiously even in idle!
+      const childPeek = Math.sin(elapsed * 1.05) * 0.5 + 0.5;
+      const childSway = Math.sin(elapsed * 0.6) * 38;
+      let warmTX = ceilBedChildX + childSway;
+      let warmTY = ceilBedChildY + 46 + childPeek * 54;
+
+      const distToBlack = Math.hypot(playerHand.x - warmTX, playerHand.y - warmTY);
+      if (pointer.active && distToBlack < 240 && !isClasped) {
+        const ang = Math.atan2(playerHand.y - warmTY, playerHand.x - warmTX);
+        warmTX += Math.cos(ang) * 26;
+        warmTY += Math.sin(ang) * 26;
+      }
+
+      if (!isClasped) {
+        targetHand.x += (warmTX - targetHand.x) * Math.min(1, dt * 4.8);
+        targetHand.y += (warmTY - targetHand.y) * Math.min(1, dt * 4.8);
+
+        // Player's HUGE BLACK HAND: follows finger directly, or stretches & waves expressively in idle!
+        const idleBX = (W - UNDER_BED_CAVERN.x) + Math.sin(elapsed * 0.75 * starSpeedBoost) * 68;
+        const idleBY = 485 - (Math.sin(elapsed * 0.92 * starSpeedBoost) * 0.5 + 0.5) * 65;
+        const destBX = pointer.active ? pointer.x : idleBX;
+        const destBY = pointer.active ? pointer.y : idleBY;
+        playerHand.x += (destBX - playerHand.x) * Math.min(1, dt * (pointer.active ? 15 : 4.5));
+        playerHand.y += (destBY - playerHand.y) * Math.min(1, dt * (pointer.active ? 15 : 4.5));
+
+        const d = Math.hypot(playerHand.x - targetHand.x, playerHand.y - targetHand.y);
+        if (pointer.active && d < 220) {
+          updateDokiDokiPulse(elapsed, 1 - d / 220);
+        }
+        if (pointer.active && d < 92) {
+          claspHandsNow();
+        }
+      } else {
+        // Clasped with the child on the ceiling-stuck bed!
+        claspHoldTime += dt;
+        const pullAway = Math.hypot(pointer.x - targetHand.x, pointer.y - targetHand.y);
+        if (!pointer.active || pullAway > 165) {
+          isClasped = false;
+          chainBurstActive = false;
+          playReleaseChime();
+          return;
+        }
+
+        playerHand.x += (targetHand.x - playerHand.x) * Math.min(1, dt * 14);
+        playerHand.y += (targetHand.y + 12 - playerHand.y) * Math.min(1, dt * 14);
+
+        if (claspHoldTime >= 1.15) {
+          changeStage(STAGE.SHADOW_FESTIVAL);
+          festivalProgress = 0;
+          triggerShadowChain(targetHand.x, targetHand.y);
+        }
+      }
+    } else if (stage === STAGE.SHADOW_FESTIVAL) {
+      // Stage 5: Shadow Friends dance along room edges & world smoothly rotates back for another round!
+      festivalProgress += dt * 0.55;
+      const rotBack = Math.max(0, Math.min(1, (festivalProgress - 0.25) / 0.75));
+      const ease = rotBack * rotBack * (3 - 2 * rotBack);
+      worldFlip = Math.PI * (1 + ease);
+
+      if (festivalProgress >= 1.0) {
+        worldFlip = 0;
+        isClasped = false;
+        pullDepth = 0;
+        tunnelProgress = 0;
+        changeStage(STAGE.EARLY_NIGHT);
+        playerHand.x = CHILD_IDLE_HAND.x;
+        playerHand.y = CHILD_IDLE_HAND.y;
+        targetHand.x = UNDER_BED_CAVERN.x;
+        targetHand.y = UNDER_BED_CAVERN.y - 45;
+      }
+    }
+
+    // Update Chain Reaction Shadow Hands (also peek periodically during idle!)
+    if (chainBurstActive || isClasped) {
+      chainWaveTimer += dt;
+    } else {
+      chainWaveTimer = 0;
+    }
+    const unlockedChains = Math.min(chainShadows.length, 3 + Math.floor(totalClaspCount * 0.6));
+    for (let i = 0; i < chainShadows.length; i++) {
+      const cs = chainShadows[i];
+      const burstOn = (isClasped || (chainBurstActive && chainWaveTimer < 1.9)) && i < unlockedChains && chainWaveTimer >= cs.delay;
+      // Idle periodic breathing stretch from furniture shadows so shadows visibly move even during 30s+ idle
+      const idleWave = Math.max(0, Math.sin(elapsed * 0.7 + i * 1.35) - 0.35) * 0.72;
+      const goal = burstOn ? 1.0 : idleWave;
+      cs.reach += (goal - cs.reach) * Math.min(1, dt * (burstOn ? 5.8 : 2.5));
+    }
+  }
+
+  // =========================================================================
+  // Drawing Helpers: LARGE HIGH-CONTRAST HANDS WITH 5 DISTINCT FINGERS (欠陥1解消)
+  // =========================================================================
+  function drawStarPolygon(cx, cy, spikes, outerR, innerR, rot = 0) {
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = (i % 2 === 0) ? outerR : innerR;
+      const a = rot + (i * Math.PI) / spikes - Math.PI * 0.5;
+      const x = cx + Math.cos(a) * r;
+      const y = cy + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  }
+
+  function roundRectPath(x, y, w, h, r) {
+    const rr = Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  /**
+   * 欠陥1の徹底改修：
+   * 黒い手を大きくはっきりと描き、暗い部屋やラグの上でも埋もれないよう月明かりのバックライト＆輪郭リム光を付与。
+   * 親指＋4本の指が「1本ずつ独立して関節を曲げ伸ばししながらゆっくり蠢く」様子がひと目で分かる造形。
+   */
+  function drawExpressiveHand(originX, originY, palmX, palmY, opts) {
+    const {
+      isShadow = false,
+      scale = 1.0,
+      spread = 1.0,
+      curl = 0.18,
+      time = 0,
+      glowBoost = 0
+    } = opts;
+
+    ctx.save();
+
+    const dx = palmX - originX;
+    const dy = palmY - originY;
+    const dist = Math.max(10, Math.hypot(dx, dy));
+    const baseAng = Math.atan2(dy, dx);
+    const nx = -Math.sin(baseAng);
+    const ny = Math.cos(baseAng);
+
+    // Organic serpentine curve in the long shadow arm
+    const bowAmt = (isShadow ? 28 : 14) * Math.sin(time * 1.35) * Math.min(1.2, dist / 110);
+    const ctrlX = (originX + palmX) * 0.5 + nx * bowAmt;
+    const ctrlY = (originY + palmY) * 0.5 + ny * bowAmt;
+
+    // 1. Moonlight Backlight / Rim Aura behind arm & hand so BLACK HAND pops vividly against dark bedroom!
+    if (isShadow) {
+      const auraR = (68 + glowBoost * 22) * scale;
+      const backGlow = ctx.createRadialGradient(palmX, palmY, 6 * scale, palmX, palmY, auraR);
+      backGlow.addColorStop(0, `rgba(182, 162, 255, ${0.42 + glowBoost * 0.2})`);
+      backGlow.addColorStop(0.55, `rgba(130, 110, 225, ${0.22 + glowBoost * 0.12})`);
+      backGlow.addColorStop(1, 'rgba(90, 75, 180, 0)');
+      ctx.fillStyle = backGlow;
+      ctx.beginPath();
+      ctx.arc(palmX, palmY, auraR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Glowing rim outline along the entire arm
+      ctx.strokeStyle = `rgba(195, 180, 255, ${0.58 + glowBoost * 0.25})`;
+      ctx.lineWidth = 31 * scale;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(originX, originY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, palmX, palmY);
+      ctx.stroke();
+    } else {
+      // Warm golden aura around child's hand
+      const auraR = 54 * scale;
+      const warmGlow = ctx.createRadialGradient(palmX, palmY, 5, palmX, palmY, auraR);
+      warmGlow.addColorStop(0, 'rgba(255, 222, 150, 0.42)');
+      warmGlow.addColorStop(1, 'rgba(255, 222, 150, 0)');
+      ctx.fillStyle = warmGlow;
+      ctx.beginPath();
+      ctx.arc(palmX, palmY, auraR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(215, 140, 112, 0.65)';
+      ctx.lineWidth = 26 * scale;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(originX, originY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, palmX, palmY);
+      ctx.stroke();
+    }
+
+    // 2. Main Solid Arm Fill
+    ctx.strokeStyle = isShadow ? '#05040b' : '#fbd0b6';
+    ctx.lineWidth = (isShadow ? 25 : 22) * scale;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(originX, originY);
+    ctx.quadraticCurveTo(ctrlX, ctrlY, palmX, palmY);
+    ctx.stroke();
+
+    // Wrist orientation
+    const wristAng = Math.atan2(palmY - ctrlY, palmX - ctrlX);
+    ctx.translate(palmX, palmY);
+    ctx.rotate(wristAng);
+    ctx.scale(scale, scale);
+
+    const bodyCol = isShadow ? '#05040b' : '#fbd0b6';
+    const rimCol = isShadow ? 'rgba(208, 195, 255, 0.82)' : 'rgba(212, 136, 108, 0.72)';
+    const rimWidth = isShadow ? 2.6 : 2.0;
+
+    // 3. Distinct Wide Palm
+    ctx.fillStyle = bodyCol;
+    ctx.strokeStyle = rimCol;
+    ctx.lineWidth = rimWidth;
+    ctx.beginPath();
+    ctx.ellipse(14, 0, 23, 21, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 4. Articulated 2-Joint Thumb (clearly separated to the side so hand shape is unmistakable!)
+    const thumbWave = Math.sin(time * 2.3) * 0.16;
+    ctx.save();
+    ctx.translate(10, -17);
+    ctx.rotate((-0.78 * spread) - curl * 0.25 + thumbWave);
+    // Proximal thumb segment
+    ctx.fillStyle = bodyCol;
+    ctx.strokeStyle = rimCol;
+    roundRectPath(-2, -6, 20, 12, 6);
+    ctx.fill();
+    ctx.stroke();
+    // Distal thumb tip
+    ctx.translate(16, 0);
+    ctx.rotate(0.28 + curl * 0.35);
+    roundRectPath(-2, -5.2, 17, 10.4, 5.2);
+    ctx.fill();
+    ctx.stroke();
+    if (isShadow) {
+      // Subtle moonlit fingertip glint
+      ctx.fillStyle = 'rgba(220, 210, 255, 0.38)';
+      ctx.beginPath();
+      ctx.arc(11, 0, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 5. Four Widely-Fanned, Individually Articulated 2-Segment Fingers!
+    // Long, expressive storybook shadow fingers vs cute rounded child fingers
+    const lenMul = isShadow ? 1.24 : 0.92;
+    const fingers = [
+      { baseX: 29, baseY: -15.5, len1: 21 * lenMul, len2: 18 * lenMul, w: 10.2, fanAngle: -0.44 * spread, phase: 0.0 },
+      { baseX: 33, baseY: -5.2,  len1: 25 * lenMul, len2: 21 * lenMul, w: 10.6, fanAngle: -0.15 * spread, phase: 0.8 },
+      { baseX: 32, baseY:  5.2,  len1: 23 * lenMul, len2: 19 * lenMul, w: 10.2, fanAngle:  0.15 * spread, phase: 1.6 },
+      { baseX: 27, baseY:  15.0, len1: 18 * lenMul, len2: 15 * lenMul, w: 9.2,  fanAngle:  0.45 * spread, phase: 2.4 }
+    ];
+
+    for (let i = 0; i < 4; i++) {
+      const f = fingers[i];
+      // Each finger waves independently like beckoning in water
+      const beckon = Math.sin(time * 2.7 + f.phase) * 0.17;
+      const joint1Ang = f.fanAngle + curl * 0.32 + beckon;
+      const joint2Ang = curl * 0.52 + Math.sin(time * 2.7 + f.phase - 0.6) * 0.18;
+
+      ctx.save();
+      ctx.translate(f.baseX, f.baseY);
+      ctx.rotate(joint1Ang);
+
+      // First finger phalanx
+      ctx.fillStyle = bodyCol;
+      ctx.strokeStyle = rimCol;
+      ctx.lineWidth = rimWidth;
+      roundRectPath(-3, -f.w * 0.5, f.len1 + 3, f.w, f.w * 0.5);
+      ctx.fill();
+      ctx.stroke();
+
+      // Second finger phalanx (tapered rounded tip, never sharp claws/grotesque)
+      ctx.translate(f.len1 - 2, 0);
+      ctx.rotate(joint2Ang);
+      const w2 = f.w * 0.86;
+      roundRectPath(-2, -w2 * 0.5, f.len2 + 2, w2, w2 * 0.5);
+      ctx.fill();
+      ctx.stroke();
+
+      // Soft fingertip sheen so every single fingertip can be counted at a glance
+      ctx.fillStyle = isShadow ? 'rgba(222, 212, 255, 0.42)' : 'rgba(255, 245, 235, 0.55)';
+      ctx.beginPath();
+      ctx.arc(f.len2 - 3.5, 0, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // Large, crystal-clear Clasped Hands (黒い手と子どもの手の指が交互にしっかり握り合っている描写)
+  function drawClaspedPair(warmOrigin, blackOrigin, cx, cy, time) {
+    ctx.save();
+
+    // Rim-lit Black Arm
+    ctx.strokeStyle = 'rgba(200, 185, 255, 0.72)';
+    ctx.lineWidth = 34;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(blackOrigin.x, blackOrigin.y);
+    ctx.quadraticCurveTo((blackOrigin.x + cx) * 0.5 + 18, (blackOrigin.y + cy) * 0.5, cx + 4, cy + 6);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#05040b';
+    ctx.lineWidth = 28;
+    ctx.beginPath();
+    ctx.moveTo(blackOrigin.x, blackOrigin.y);
+    ctx.quadraticCurveTo((blackOrigin.x + cx) * 0.5 + 18, (blackOrigin.y + cy) * 0.5, cx + 4, cy + 6);
+    ctx.stroke();
+
+    // Warm Child Arm
+    ctx.strokeStyle = 'rgba(212, 136, 108, 0.7)';
+    ctx.lineWidth = 27;
+    ctx.beginPath();
+    ctx.moveTo(warmOrigin.x, warmOrigin.y);
+    ctx.quadraticCurveTo((warmOrigin.x + cx) * 0.5 - 16, (warmOrigin.y + cy) * 0.5, cx - 4, cy - 6);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#fbd0b6';
+    ctx.lineWidth = 23;
+    ctx.beginPath();
+    ctx.moveTo(warmOrigin.x, warmOrigin.y);
+    ctx.quadraticCurveTo((warmOrigin.x + cx) * 0.5 - 16, (warmOrigin.y + cy) * 0.5, cx - 4, cy - 6);
+    ctx.stroke();
+
+    // Pulsing Doki-Doki Golden-Violet Resonance Halo
+    const pulse = 1 + Math.sin(time * 7) * 0.12;
+    const aura = ctx.createRadialGradient(cx, cy, 8, cx, cy, 78 * pulse);
+    aura.addColorStop(0, 'rgba(255, 232, 165, 0.78)');
+    aura.addColorStop(0.5, 'rgba(182, 150, 255, 0.42)');
+    aura.addColorStop(1, 'rgba(182, 150, 255, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 78 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(cx, cy);
+    ctx.scale(pulse * 1.15, pulse * 1.15);
+
+    // Warm palm
+    ctx.fillStyle = '#fbd0b6';
+    ctx.strokeStyle = 'rgba(212, 136, 108, 0.75)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(-7, -5, 22, 18, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Black shadow palm wrapping warmly
+    ctx.fillStyle = '#05040b';
+    ctx.strokeStyle = 'rgba(210, 196, 255, 0.85)';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.ellipse(7, 6, 24, 19, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 4 Clearly Interlaced Black & Warm Fingers
+    for (let i = 0; i < 4; i++) {
+      const yy = -13 + i * 8.5;
+      // Black shadow fingers wrapping visibly over the warm hand
+      ctx.fillStyle = '#05040b';
+      ctx.strokeStyle = 'rgba(210, 196, 255, 0.85)';
+      ctx.lineWidth = 2.2;
+      roundRectPath(-24, yy - 4, 21, 7.6, 3.8);
+      ctx.fill();
+      ctx.stroke();
+
+      // Child's warm fingers wrapping around the black hand
+      ctx.fillStyle = '#fbd0b6';
+      ctx.strokeStyle = 'rgba(212, 136, 108, 0.75)';
+      ctx.lineWidth = 1.8;
+      roundRectPath(4, yy - 2, 19, 7.2, 3.6);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // Pictorial Safety Return Ribbon ("離せばいつでも戻れることを絵で伝える")
+  function drawSafetyReturnTether(safeX, safeY, handX, handY, upsideDownPalette) {
+    const d = Math.hypot(handX - safeX, handY - safeY);
+    if (d < 24) return;
+
+    ctx.save();
+    // Dotted cozy home ring on the blanket showing where your hand safely snaps back when released
+    ctx.strokeStyle = upsideDownPalette ? 'rgba(195, 175, 255, 0.45)' : 'rgba(255, 224, 150, 0.52)';
+    ctx.setLineDash([6, 5]);
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(safeX, safeY, 22 + Math.sin(ribbonPhase) * 2.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Glowing elastic return ribbon
+    const midX = (safeX + handX) * 0.5 - 30;
+    const midY = (safeY + handY) * 0.5 - 20;
+    const grad = ctx.createLinearGradient(handX, handY, safeX, safeY);
+    if (upsideDownPalette) {
+      grad.addColorStop(0, 'rgba(182, 156, 255, 0.58)');
+      grad.addColorStop(1, 'rgba(182, 156, 255, 0.2)');
+    } else {
+      grad.addColorStop(0, 'rgba(255, 222, 145, 0.72)');
+      grad.addColorStop(1, 'rgba(255, 222, 145, 0.24)');
+    }
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = isClasped ? 6 : 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(handX, handY);
+    ctx.quadraticCurveTo(midX, midY, safeX, safeY);
+    ctx.stroke();
+
+    // Animated light beads streaming BACK toward the safe bed spot
+    for (let i = 0; i < 5; i++) {
+      const u = (ribbonPhase * 0.26 + i / 5) % 1;
+      const inv = 1 - u;
+      const bx = inv * inv * handX + 2 * inv * u * midX + u * u * safeX;
+      const by = inv * inv * handY + 2 * inv * u * midY + u * u * safeY;
+      ctx.fillStyle = upsideDownPalette ? 'rgba(225, 210, 255, 0.9)' : 'rgba(255, 242, 190, 0.92)';
+      ctx.beginPath();
+      ctx.arc(bx, by, 4 * (1 - u * 0.3), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // Draw Bedroom World (12 Furniture + 18 Decorations + 15 Toys + Window Moonbeam)
+  // Rendered inside worldFlip rotation so ALL 12 furniture stick to the ceiling in Stage 4!
+  // =========================================================================
+  function drawBedroomScene(isUpsideDown) {
+    const t = elapsed;
+
+    // 1. Walls, Ceiling & Floor
+    const wallGrad = ctx.createLinearGradient(0, 96, 0, 675);
+    if (isUpsideDown) {
+      wallGrad.addColorStop(0, '#191336');
+      wallGrad.addColorStop(1, '#2a1f52');
+    } else {
+      const r = Math.round(30 - midnightBlend * 10);
+      const g = Math.round(36 - midnightBlend * 13);
+      const b = Math.round(70 - midnightBlend * 14);
+      wallGrad.addColorStop(0, `rgb(${r},${g},${b})`);
+      wallGrad.addColorStop(1, `rgb(${r + 12},${g + 10},${b + 18})`);
+    }
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(-260, -180, W + 520, 860);
+
+    // Wallpaper stripes
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.02)';
+    for (let wx = -220; wx < W + 220; wx += 48) {
+      ctx.fillRect(wx, 96, 20, 580);
+    }
+
+    // Ceiling surface (y: -180..96)
+    const ceilGrad = ctx.createLinearGradient(0, -30, 0, 96);
+    ceilGrad.addColorStop(0, isUpsideDown ? '#100c26' : '#0f132b');
+    ceilGrad.addColorStop(1, isUpsideDown ? '#201842' : '#1b2248');
+    ctx.fillStyle = ceilGrad;
+    ctx.fillRect(-260, -180, W + 520, 276);
+    ctx.fillStyle = '#313763';
+    ctx.fillRect(-260, 93, W + 520, 7);
+
+    // Wooden Floor (y: 675..1060 — becomes top ceiling with furniture stuck to it when worldFlip == PI!)
+    const floorGrad = ctx.createLinearGradient(0, 675, 0, 920);
+    floorGrad.addColorStop(0, isUpsideDown ? '#281e42' : '#2d243b');
+    floorGrad.addColorStop(1, isUpsideDown ? '#161029' : '#1a1426');
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(-260, 675, W + 520, 385);
+    ctx.fillStyle = '#3d3254';
+    ctx.fillRect(-260, 667, W + 520, 10);
+
+    ctx.strokeStyle = 'rgba(10, 8, 18, 0.36)';
+    ctx.lineWidth = 1.5;
+    for (let fy = 704; fy <= 890; fy += 34) {
+      ctx.beginPath();
+      ctx.moveTo(-260, fy);
+      ctx.lineTo(W + 260, fy);
+      ctx.stroke();
+    }
+
+    // Decor #18: Ceiling Planet Decals
+    ctx.strokeStyle = 'rgba(182, 232, 215, 0.28)';
+    ctx.fillStyle = 'rgba(182, 232, 215, 0.18)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(105, 52, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(105, 52, 20, 5, -0.25, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // -----------------------------------------------------------------------
+    // Big Window + 28 Twinkling Sky Stars + Prominently Swaying Moonlight & Shadows (欠陥2解消)
+    // -----------------------------------------------------------------------
+    const winX = 358, winY = 148, winW = 270, winH = 256;
+    ctx.save();
+    roundRectPath(winX, winY, winW, winH, 14);
+    ctx.clip();
+
+    const skyGrad = ctx.createLinearGradient(winX, winY, winX, winY + winH);
+    skyGrad.addColorStop(0, isUpsideDown ? '#1d103b' : '#090f28');
+    skyGrad.addColorStop(1, isUpsideDown ? '#39226b' : '#1e2c5e');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(winX, winY, winW, winH);
+
+    // 28 Sky Stars
+    for (let i = 0; i < skyStars.length; i++) {
+      const s = skyStars[i];
+      const tw = 0.35 + 0.65 * (Math.sin(t * s.speed + s.phase) * 0.5 + 0.5);
+      ctx.fillStyle = `rgba(255, 250, 220, ${tw})`;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (shootingStar.active) {
+      const sg = ctx.createLinearGradient(
+        shootingStar.x, shootingStar.y,
+        shootingStar.x - shootingStar.vx * 0.25, shootingStar.y - shootingStar.vy * 0.25
+      );
+      sg.addColorStop(0, `rgba(255, 252, 220, ${shootingStar.life})`);
+      sg.addColorStop(1, 'rgba(255, 252, 220, 0)');
+      ctx.strokeStyle = sg;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(shootingStar.x, shootingStar.y);
+      ctx.lineTo(shootingStar.x - shootingStar.vx * 0.25, shootingStar.y - shootingStar.vy * 0.25);
+      ctx.stroke();
+    }
+
+    // Swaying Glowing Moon
+    const moonX = winX + 182 + Math.sin(t * 0.45) * 18;
+    const moonY = winY + 72 + Math.cos(t * 0.35) * 6;
+    const moonR = 27 + midnightBlend * 4;
+    const mGlow = ctx.createRadialGradient(moonX, moonY, moonR * 0.4, moonX, moonY, moonR * 2.9);
+    mGlow.addColorStop(0, isUpsideDown ? 'rgba(225, 195, 255, 0.6)' : 'rgba(255, 246, 200, 0.55)');
+    mGlow.addColorStop(1, 'rgba(255, 246, 200, 0)');
+    ctx.fillStyle = mGlow;
+    ctx.beginPath();
+    ctx.arc(moonX, moonY, moonR * 2.9, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = isUpsideDown ? '#ebd9ff' : '#fff7d4';
+    ctx.beginPath();
+    ctx.arc(moonX, moonY, moonR, 0, Math.PI * 2);
+    ctx.fill();
+    if (midnightBlend < 0.5 || isUpsideDown) {
+      ctx.fillStyle = isUpsideDown ? '#27174d' : '#121d45';
+      ctx.beginPath();
+      ctx.arc(moonX - 10, moonY - 4, moonR * 0.82, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Swaying outside tree branch silhouette casting moving shadows!
+    const branchSway = Math.sin(t * 1.15) * 14;
+    ctx.strokeStyle = 'rgba(10, 14, 34, 0.65)';
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(winX - 10, winY + 210);
+    ctx.quadraticCurveTo(winX + 65, winY + 175 + branchSway * 0.5, winX + 135 + branchSway, winY + 150 + branchSway);
+    ctx.moveTo(winX + 70, winY + 182 + branchSway * 0.4);
+    ctx.lineTo(winX + 115 + branchSway * 0.8, winY + 210 + branchSway * 0.6);
+    ctx.stroke();
+
+    // Drifting night clouds
+    const cloudX = ((t * 16) % 380) - 90;
+    ctx.fillStyle = 'rgba(28, 36, 74, 0.48)';
+    ctx.beginPath();
+    ctx.arc(winX + cloudX, winY + 118, 32, 0, Math.PI * 2);
+    ctx.arc(winX + cloudX + 28, winY + 112, 40, 0, Math.PI * 2);
+    ctx.arc(winX + cloudX + 58, winY + 120, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Window Frame
+    ctx.strokeStyle = '#534c75';
+    ctx.lineWidth = 8;
+    roundRectPath(winX, winY, winW, winH, 14);
+    ctx.stroke();
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(winX + winW * 0.5, winY); ctx.lineTo(winX + winW * 0.5, winY + winH);
+    ctx.moveTo(winX, winY + winH * 0.52); ctx.lineTo(winX + winW, winY + winH * 0.52);
+    ctx.stroke();
+    ctx.fillStyle = '#605785';
+    roundRectPath(winX - 16, winY + winH - 3, winW + 32, 14, 5);
+    ctx.fill();
+
+    // Pictorial 5-Stage Moon Progress Arch above window (no text)
+    for (let p = 1; p <= 5; p++) {
+      const px = winX + 55 + (p - 1) * 40;
+      const py = winY - 20;
+      const active = (stage >= p);
+      ctx.fillStyle = active ? '#ffe79e' : 'rgba(140, 148, 198, 0.28)';
+      ctx.beginPath();
+      ctx.arc(px, py, p === stage ? 8 : 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      if (p === stage) {
+        ctx.strokeStyle = 'rgba(255, 232, 160, 0.55)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px, py, 12.5 + Math.sin(t * 3.2) * 1.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // Clearly Swaying Moonlight Shaft & Floor Window-Pane Shadow across the bedroom!
+    const beamShift = Math.sin(t * 0.62) * 62;
+    const beamAlpha = 0.095 + Math.sin(t * 0.9) * 0.025;
+    const beamGrad = ctx.createLinearGradient(winX + 135, winY + 60, 760 + beamShift, 820);
+    beamGrad.addColorStop(0, `rgba(220, 232, 255, ${beamAlpha * 1.5})`);
+    beamGrad.addColorStop(0.7, `rgba(205, 218, 255, ${beamAlpha * 0.85})`);
+    beamGrad.addColorStop(1, 'rgba(205, 218, 255, 0)');
+    ctx.fillStyle = beamGrad;
+    ctx.beginPath();
+    ctx.moveTo(winX + 18, winY + 18);
+    ctx.lineTo(winX + winW - 18, winY + 18);
+    ctx.lineTo(920 + beamShift, 835);
+    ctx.lineTo(440 + beamShift, 835);
+    ctx.closePath();
+    ctx.fill();
+
+    // -----------------------------------------------------------------------
+    // 18 Decorations (飾り15個以上 — 放置でも揺れ続ける)
+    // -----------------------------------------------------------------------
+    // Decor #3: Bunting Garland
+    const gStartX = 108, gEndX = 640, gY = 120;
+    ctx.strokeStyle = 'rgba(225, 215, 250, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(gStartX, gY);
+    ctx.quadraticCurveTo((gStartX + gEndX) * 0.5, gY + 32 + Math.sin(t * 1.4) * 5, gEndX, gY - 5);
+    ctx.stroke();
+    const flagCols = ['#d98a9c', '#8ab6d9', '#e2c785', '#9ec9a8', '#b59ad9'];
+    for (let i = 0; i < 9; i++) {
+      const u = (i + 0.5) / 9;
+      const fx = gStartX + (gEndX - gStartX) * u;
+      const fy = (1 - u) * (1 - u) * gY + 2 * (1 - u) * u * (gY + 32) + u * u * (gY - 5);
+      ctx.fillStyle = flagCols[i % flagCols.length];
+      ctx.beginPath();
+      ctx.moveTo(fx - 11, fy);
+      ctx.lineTo(fx + 11, fy);
+      ctx.lineTo(fx + Math.sin(t * 2.0 + i) * 3.5, fy + 20);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Decor #1: Hanging Mobile above Bed
+    ctx.save();
+    ctx.translate(805, 96);
+    ctx.rotate(Math.sin(t * 1.15) * 0.12);
+    ctx.strokeStyle = 'rgba(225, 225, 248, 0.5)';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(0, 34);
+    ctx.moveTo(-54, 34); ctx.lineTo(54, 34);
+    ctx.moveTo(-48, 34); ctx.lineTo(-48, 66);
+    ctx.moveTo(0, 34); ctx.lineTo(0, 76);
+    ctx.moveTo(48, 34); ctx.lineTo(48, 62);
+    ctx.stroke();
+    ctx.fillStyle = '#c8d6f0';
+    ctx.beginPath();
+    ctx.arc(-53, 70, 9, 0, Math.PI * 2);
+    ctx.arc(-43, 68, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffe39c';
+    ctx.beginPath();
+    ctx.arc(0, 86, 12, 0, Math.PI * 2);
+    ctx.fill();
+    drawStarPolygon(48, 70, 5, 10, 4.5, t * 0.7);
+    ctx.fill();
+    ctx.restore();
+
+    // Decor #2: Swinging Pendulum Wall Clock
+    const clkX = 702, clkY = 212;
+    ctx.save();
+    ctx.translate(clkX, clkY + 22);
+    ctx.rotate(Math.sin(t * 2.8) * 0.34);
+    ctx.strokeStyle = '#caa870';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(0, 40);
+    ctx.stroke();
+    ctx.fillStyle = '#e8c682';
+    ctx.beginPath();
+    ctx.arc(0, 42, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = '#564363';
+    ctx.beginPath();
+    ctx.arc(clkX, clkY, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#eee8f5';
+    ctx.beginPath();
+    ctx.arc(clkX, clkY, 21, 0, Math.PI * 2);
+    ctx.fill();
+    const hAng = isUpsideDown ? -t * 0.8 : (-Math.PI + midnightBlend * (Math.PI * 0.5));
+    const mAng = -Math.PI * 0.5 + t * 0.18;
+    ctx.strokeStyle = '#2d2540';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(clkX, clkY); ctx.lineTo(clkX + Math.cos(hAng) * 11, clkY + Math.sin(hAng) * 11);
+    ctx.moveTo(clkX, clkY); ctx.lineTo(clkX + Math.cos(mAng) * 16, clkY + Math.sin(mAng) * 16);
+    ctx.stroke();
+
+    // Decor #6, #7, #8: Three Framed Wall Pictures
+    function drawWallArt(fx, fy, fw, fh, kind) {
+      ctx.fillStyle = '#544668';
+      roundRectPath(fx - 5, fy - 5, fw + 10, fh + 10, 5);
+      ctx.fill();
+      ctx.fillStyle = '#1c2344';
+      ctx.fillRect(fx, fy, fw, fh);
+      if (kind === 0) {
+        ctx.fillStyle = '#ffe39f';
+        ctx.beginPath();
+        ctx.arc(fx + fw * 0.5, fy + fh * 0.48, 11, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (kind === 1) {
+        ctx.fillStyle = '#528577';
+        ctx.beginPath();
+        ctx.moveTo(fx + 10, fy + fh - 6); ctx.lineTo(fx + 22, fy + 12); ctx.lineTo(fx + 34, fy + fh - 6);
+        ctx.moveTo(fx + 26, fy + fh - 6); ctx.lineTo(fx + 39, fy + 16); ctx.lineTo(fx + 50, fy + fh - 6);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#7ea9d9';
+        ctx.beginPath();
+        ctx.ellipse(fx + fw * 0.48, fy + fh * 0.52, 16, 8, -0.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    drawWallArt(888, 200, 58, 46, 0);
+    drawWallArt(966, 182, 60, 48, 1);
+    drawWallArt(928, 250, 62, 44, 2);
+
+    // Decor #17: Pinned Drawing
+    ctx.save();
+    ctx.translate(308, 226);
+    ctx.rotate(-0.06 + Math.sin(t * 1.2) * 0.02);
+    ctx.fillStyle = '#2d3763';
+    ctx.fillRect(0, 0, 38, 48);
+    ctx.fillStyle = '#ffd98e';
+    ctx.beginPath();
+    ctx.arc(19, 20, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e07a8c';
+    ctx.beginPath();
+    ctx.arc(19, 4, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Decor #13: Wooden Height Chart
+    ctx.fillStyle = '#6b554b';
+    roundRectPath(1038, 282, 22, 208, 6);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 240, 215, 0.45)';
+    ctx.lineWidth = 1.6;
+    for (let hy = 302; hy < 476; hy += 18) {
+      ctx.beginPath();
+      ctx.moveTo(1038, hy); ctx.lineTo(1048, hy);
+      ctx.stroke();
+    }
+
+    // Decor #9: Swaying Windowsill Plant
+    const pSway = Math.sin(t * 1.6) * 4;
+    ctx.fillStyle = '#b56e5b';
+    ctx.beginPath();
+    ctx.moveTo(392, 404); ctx.lineTo(418, 404); ctx.lineTo(414, 380); ctx.lineTo(396, 380);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#5ca186';
+    ctx.beginPath();
+    ctx.arc(397 + pSway, 369, 10, 0, Math.PI * 2);
+    ctx.arc(412 + pSway, 366, 11, 0, Math.PI * 2);
+    ctx.arc(405 + pSway, 356, 9, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Decor #15: Star Wreath
+    ctx.save();
+    ctx.translate(600, 192);
+    ctx.rotate(Math.sin(t * 1.3) * 0.09);
+    ctx.strokeStyle = '#d4b87a';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 24, 15, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#ffe59e';
+    drawStarPolygon(0, 24, 5, 8, 3.6, 0);
+    ctx.fill();
+    ctx.restore();
+
+    // Decor #4 & #5: Billowing Left & Right Curtains
+    const curL = Math.sin(t * 1.2) * 11;
+    const curR = Math.sin(t * 1.2 + 0.9) * 11;
+    ctx.fillStyle = '#4a3f78';
+    ctx.fillRect(winX - 30, winY - 12, winW + 60, 6);
+    ctx.beginPath();
+    ctx.moveTo(winX - 22, winY - 6);
+    ctx.lineTo(winX + 34, winY - 6);
+    ctx.quadraticCurveTo(winX + 16 + curL, winY + 140, winX + 26 + curL, winY + winH + 34);
+    ctx.lineTo(winX - 24 + curL * 0.4, winY + winH + 34);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(winX + winW - 34, winY - 6);
+    ctx.lineTo(winX + winW + 22, winY - 6);
+    ctx.lineTo(winX + winW + 24 + curR * 0.4, winY + winH + 34);
+    ctx.lineTo(winX + winW - 26 + curR, winY + winH + 34);
+    ctx.quadraticCurveTo(winX + winW - 16 + curR, winY + 140, winX + winW - 34, winY - 6);
+    ctx.closePath();
+    ctx.fill();
+
+    // Decor #14: Braided Floor Rug (lighter twilight violet-plum so black shadow hand stands out sharply!)
+    ctx.fillStyle = '#4b3b6b';
+    ctx.beginPath();
+    ctx.ellipse(650, 756, 315, 68, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#755e9e';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.ellipse(650, 756, 260, 52, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#5d4982';
+    ctx.beginPath();
+    ctx.ellipse(650, 756, 195, 38, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // -----------------------------------------------------------------------
+    // Chain Reaction Shadow Hands emerging from Furniture Crevices
+    // -----------------------------------------------------------------------
+    for (let i = 0; i < chainShadows.length; i++) {
+      const cs = chainShadows[i];
+      if (cs.reach > 0.04) {
+        const hx = cs.ox + (cs.tx - cs.ox) * cs.reach;
+        const hy = cs.oy + (cs.ty - cs.oy) * cs.reach;
+        drawExpressiveHand(cs.ox, cs.oy, hx, hy, {
+          isShadow: true,
+          scale: 0.56,
+          spread: 0.95,
+          curl: 0.35 - cs.reach * 0.2,
+          time: t + i,
+          glowBoost: cs.reach * 0.5
+        });
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 12 Pieces of Furniture (家具10個以上 — 逆さまの部屋では天井にしっかり貼りつく！)
+    // -----------------------------------------------------------------------
+    // Furniture #1: Two-Door Wardrobe
+    ctx.fillStyle = '#433452';
+    roundRectPath(34, 282, 118, 396, 8);
+    ctx.fill();
+    ctx.fillStyle = '#513f61';
+    roundRectPath(42, 295, 48, 370, 4);
+    ctx.fill();
+    ctx.fillStyle = '#070610';
+    ctx.fillRect(92, 295, 12, 370);
+    ctx.fillStyle = '#513f61';
+    roundRectPath(101, 295, 44, 370, 4);
+    ctx.fill();
+    ctx.fillStyle = '#d4b475';
+    ctx.beginPath();
+    ctx.arc(83, 478, 3.5, 0, Math.PI * 2);
+    ctx.arc(108, 478, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Furniture #2: Tall Bookshelf
+    ctx.fillStyle = '#4f3c57';
+    roundRectPath(172, 280, 128, 398, 6);
+    ctx.fill();
+    const shelfYs = [360, 442, 524, 608];
+    for (let s = 0; s < shelfYs.length; s++) {
+      ctx.fillStyle = '#34263d';
+      ctx.fillRect(182, shelfYs[s] - 65, 108, 59);
+      const bookCols = ['#b55d6c', '#5d86b5', '#c9a65b', '#639c81', '#8e6eb5'];
+      for (let b = 0; b < 5; b++) {
+        if (s <= 1 && b > 2) continue;
+        ctx.fillStyle = bookCols[(b + s) % bookCols.length];
+        ctx.fillRect(187 + b * 14, shelfYs[s] - 46 - (b % 2) * 6, 12, 40 + (b % 2) * 6);
+      }
+    }
+    // Decor #10: Mini Cactus
+    ctx.fillStyle = '#c47b62';
+    ctx.fillRect(264, 506, 16, 12);
+    ctx.fillStyle = '#5fa87f';
+    roundRectPath(267, 488, 10, 20, 5);
+    ctx.fill();
+
+    // Furniture #3: Slightly Ajar Toy Chest
+    ctx.fillStyle = '#604766';
+    roundRectPath(215, 616, 108, 72, 6);
+    ctx.fill();
+    ctx.fillStyle = '#090713';
+    ctx.fillRect(222, 608, 94, 14);
+    ctx.save();
+    ctx.translate(215, 612);
+    ctx.rotate(-0.14 + Math.sin(t * 0.9) * 0.03);
+    ctx.fillStyle = '#75587d';
+    roundRectPath(-4, -10, 116, 12, 5);
+    ctx.fill();
+    ctx.restore();
+
+    // Furniture #4: Study Desk
+    ctx.fillStyle = '#5b455e';
+    roundRectPath(390, 530, 224, 18, 5);
+    ctx.fill();
+    ctx.fillStyle = '#4c394f';
+    ctx.fillRect(403, 548, 16, 130);
+    ctx.fillRect(585, 548, 16, 130);
+    roundRectPath(534, 548, 66, 74, 4);
+    ctx.fill();
+    // Decor #11: Sparkling Snowglobe
+    ctx.fillStyle = '#3e324d';
+    ctx.fillRect(494, 523, 24, 7);
+    ctx.fillStyle = 'rgba(195, 225, 255, 0.35)';
+    ctx.beginPath();
+    ctx.arc(506, 512, 13, 0, Math.PI * 2);
+    ctx.fill();
+    for (let sp = 0; sp < 4; sp++) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(506 + Math.cos(t * 2.2 + sp * 1.6) * 6, 512 + Math.sin(t * 2.6 + sp * 1.9) * 5, 2, 2);
+    }
+
+    // Furniture #5: Wooden Desk Chair
+    ctx.fillStyle = '#6b526e';
+    roundRectPath(452, 584, 62, 12, 4);
+    ctx.fill();
+    ctx.fillRect(459, 534, 10, 52);
+    ctx.fillRect(495, 534, 10, 52);
+    ctx.fillRect(459, 540, 46, 12);
+    ctx.fillRect(459, 596, 9, 84);
+    ctx.fillRect(501, 596, 9, 84);
+
+    // Furniture #6: Rocking Horse (rocks continuously!)
+    ctx.save();
+    ctx.translate(342, 676);
+    ctx.rotate(Math.sin(t * 1.55) * 0.11);
+    ctx.strokeStyle = '#c79e6e';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(0, -34, 46, 0.32 * Math.PI, 0.68 * Math.PI);
+    ctx.stroke();
+    ctx.fillStyle = '#9e7a5d';
+    ctx.fillRect(-16, -34, 6, 28);
+    ctx.fillRect(10, -34, 6, 28);
+    roundRectPath(-20, -48, 40, 18, 8);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(10, -44); ctx.lineTo(24, -68); ctx.lineTo(36, -60); ctx.lineTo(22, -40);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Furniture #12: Knitted Pouf Stool
+    ctx.fillStyle = '#755c8d';
+    ctx.beginPath();
+    ctx.ellipse(598, 712, 30, 19, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Furniture #9: Curved Floor Lamp + Swaying Warm Glow
+    ctx.strokeStyle = '#6d5e80';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(966, 678);
+    ctx.lineTo(966, 392);
+    ctx.quadraticCurveTo(966, 352, 936, 358);
+    ctx.stroke();
+    ctx.fillStyle = '#544666';
+    ctx.beginPath();
+    ctx.ellipse(966, 679, 24, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    const lampPulse = (isUpsideDown ? 0.24 : 0.34) + Math.sin(t * 1.8) * 0.04;
+    const lGlow = ctx.createRadialGradient(932, 380, 6, 932, 392, 125);
+    lGlow.addColorStop(0, `rgba(255, 212, 138, ${lampPulse})`);
+    lGlow.addColorStop(1, 'rgba(255, 212, 138, 0)');
+    ctx.fillStyle = lGlow;
+    ctx.beginPath();
+    ctx.arc(932, 392, 125, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#dbb78b';
+    ctx.beginPath();
+    ctx.moveTo(916, 354); ctx.lineTo(948, 354); ctx.lineTo(958, 384); ctx.lineTo(906, 384);
+    ctx.closePath();
+    ctx.fill();
+
+    // -----------------------------------------------------------------------
+    // Furniture #7: THE HERO WOODEN BED + HIGH-CONTRAST UNDER-BED CAVERN
+    // Tall bed legs create a wide, clear opening under the bed so the giant black hand's emergence is unmistakable!
+    // -----------------------------------------------------------------------
+    const bedX = 636, bedY = 536, bedW = 318;
+
+    // Soft moonlit floor rim around the dark under-bed cavern so the cavern & emerging hand read clearly
+    const cavGlow = ctx.createRadialGradient(UNDER_BED_CAVERN.x, 690, 15, UNDER_BED_CAVERN.x, 695, 165);
+    cavGlow.addColorStop(0, 'rgba(150, 135, 235, 0.26)');
+    cavGlow.addColorStop(1, 'rgba(150, 135, 235, 0)');
+    ctx.fillStyle = cavGlow;
+    ctx.beginPath();
+    ctx.ellipse(UNDER_BED_CAVERN.x, 696, 165, 42, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Deep pitch-velvet Under-Bed Darkness Cavern
+    ctx.fillStyle = '#030208';
+    roundRectPath(bedX + 14, 632, bedW - 28, 74, 12);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(145, 130, 215, 0.28)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Curious breathing glints deep under the bed
+    const eyeWander = Math.sin(t * 0.55) * 22;
+    const eyeAlpha = 0.35 + 0.3 * Math.sin(t * 1.9);
+    ctx.fillStyle = `rgba(215, 198, 255, ${eyeAlpha})`;
+    ctx.beginPath();
+    ctx.arc(UNDER_BED_CAVERN.x - 16 + eyeWander, 672, 2.8, 0, Math.PI * 2);
+    ctx.arc(UNDER_BED_CAVERN.x - 2 + eyeWander, 672, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Tall Headboard & Footboard Legs
+    ctx.fillStyle = '#5e455c';
+    roundRectPath(bedX + bedW - 24, 464, 24, 242, 8);
+    ctx.fill();
+    roundRectPath(bedX, 508, 20, 198, 7);
+    ctx.fill();
+
+    // Mattress & Pillow
+    ctx.fillStyle = '#ece3f5';
+    roundRectPath(bedX + 16, bedY, bedW - 34, 64, 14);
+    ctx.fill();
+    ctx.fillStyle = '#faf5ff';
+    roundRectPath(bedX + bedW - 98, bedY - 16, 70, 30, 13);
+    ctx.fill();
+
+    // Child lying on the bed watching the hand with doki-doki eyes!
+    const headX = bedX + bedW - 76;
+    const headY = bedY - 6;
+    ctx.fillStyle = '#38293b';
+    ctx.beginPath();
+    ctx.arc(headX, headY, 23, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fbd0b6';
+    ctx.beginPath();
+    ctx.arc(headX - 3, headY + 3, 18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#38293b';
+    ctx.beginPath();
+    ctx.arc(headX - 1, headY - 5, 18, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(242, 138, 138, 0.5)';
+    ctx.beginPath();
+    ctx.arc(headX - 9, headY + 8, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+    if (Math.sin(t * 0.9) < 0.96) {
+      ctx.fillStyle = '#241a29';
+      ctx.beginPath();
+      ctx.arc(headX - 8, headY + 3, isClasped ? 3.0 : 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Cozy Patchwork Quilt
+    const qDrop = isUpsideDown ? -8 : 10;
+    ctx.fillStyle = '#6f5b99';
+    ctx.beginPath();
+    ctx.moveTo(bedX + 18, bedY + 2);
+    ctx.lineTo(bedX + bedW - 82, bedY + 2);
+    ctx.quadraticCurveTo(bedX + bedW - 70, bedY + 60 + qDrop, bedX + bedW - 80, bedY + 74 + qDrop);
+    ctx.lineTo(bedX + 20, bedY + 74 + qDrop);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 226, 172, 0.18)';
+    ctx.fillRect(bedX + 42, bedY + 14, 42, 26);
+    ctx.fillRect(bedX + 128, bedY + 18, 42, 26);
+    ctx.fillRect(bedX + 86, bedY + 42, 42, 22);
+
+    // Bed Wooden Side Rail (leaves y: 638..706 wide open underneath!)
+    ctx.fillStyle = '#543c52';
+    ctx.fillRect(bedX + 14, 612, bedW - 30, 24);
+
+    // Furniture #8: Bedside Nightstand
+    ctx.fillStyle = '#59435c';
+    roundRectPath(968, 568, 68, 112, 6);
+    ctx.fill();
+    ctx.fillStyle = '#47344a';
+    roundRectPath(976, 582, 52, 38, 4);
+    ctx.fill();
+    ctx.fillStyle = '#d9b878';
+    ctx.beginPath();
+    ctx.arc(1002, 601, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Decor #12: Star Nightlight
+    const nlGlow = ctx.createRadialGradient(986, 552, 3, 986, 552, 52);
+    nlGlow.addColorStop(0, 'rgba(255, 216, 132, 0.55)');
+    nlGlow.addColorStop(1, 'rgba(255, 216, 132, 0)');
+    ctx.fillStyle = nlGlow;
+    ctx.beginPath();
+    ctx.arc(986, 552, 52, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffe29a';
+    drawStarPolygon(986, 552, 5, 13, 6.2, 0);
+    ctx.fill();
+
+    // Decor #16: Glowing Firefly Jar
+    ctx.fillStyle = 'rgba(200, 230, 255, 0.25)';
+    roundRectPath(1012, 542, 18, 25, 4);
+    ctx.fill();
+    ctx.fillStyle = '#735d52';
+    ctx.fillRect(1014, 539, 14, 4);
+    for (let ff = 0; ff < 3; ff++) {
+      ctx.fillStyle = '#e8ff9e';
+      ctx.beginPath();
+      ctx.arc(1021 + Math.sin(t * 2.4 + ff * 2.1) * 4.5, 554 + Math.cos(t * 2.0 + ff * 1.7) * 6, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Furniture #10: 4-Drawer Wide Dresser
+    ctx.fillStyle = '#4f3c59';
+    roundRectPath(1058, 510, 116, 170, 7);
+    ctx.fill();
+    for (let d = 0; d < 4; d++) {
+      ctx.fillStyle = '#3f2e47';
+      roundRectPath(1068, 520 + d * 39, 96, 31, 4);
+      ctx.fill();
+      ctx.fillStyle = '#cfa96e';
+      ctx.beginPath();
+      ctx.arc(1094, 535 + d * 39, 2.8, 0, Math.PI * 2);
+      ctx.arc(1138, 535 + d * 39, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Furniture #11: Standing Coat Rack
+    ctx.strokeStyle = '#5e4759';
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(1210, 678); ctx.lineTo(1210, 386);
+    ctx.moveTo(1188, 678); ctx.lineTo(1210, 660); ctx.lineTo(1232, 678);
+    ctx.moveTo(1210, 426); ctx.lineTo(1190, 408);
+    ctx.moveTo(1210, 444); ctx.lineTo(1230, 426);
+    ctx.stroke();
+    ctx.fillStyle = '#c4836a';
+    ctx.beginPath();
+    ctx.arc(1210, 382, 13, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(1192, 381, 36, 5);
+    ctx.strokeStyle = '#7ea6c9';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(1227, 428);
+    ctx.quadraticCurveTo(1234 + Math.sin(t * 1.4) * 4, 454, 1228, isUpsideDown ? 402 : 480);
+    ctx.stroke();
+
+    // -----------------------------------------------------------------------
+    // 15 Animated Toys (常に小さく動き続け、タップで弾む)
+    // -----------------------------------------------------------------------
+    drawRoomToys(t);
+  }
+
+  function drawRoomToys(t) {
+    for (let i = 0; i < toys.length; i++) {
+      const toy = toys[i];
+      const b = Math.sin(toy.bounce * Math.PI) * 14;
+      ctx.save();
+      ctx.translate(toy.x, toy.y - b);
+
+      switch (toy.id) {
+        case 'teddy': {
+          const br = 1 + Math.sin(t * 1.9) * 0.045;
+          ctx.scale(br, 2 - br);
+          ctx.fillStyle = '#a17257';
+          ctx.beginPath();
+          ctx.arc(-10, -17, 6, 0, Math.PI * 2);
+          ctx.arc(10, -17, 6, 0, Math.PI * 2);
+          ctx.arc(0, 4, 14, 0, Math.PI * 2);
+          ctx.arc(0, -10, 11, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#d4ac90';
+          ctx.beginPath();
+          ctx.arc(0, -8, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#24181e';
+          ctx.beginPath();
+          ctx.arc(-4, -12, 1.7, 0, Math.PI * 2);
+          ctx.arc(4, -12, 1.7, 0, Math.PI * 2);
+          ctx.fill();
+          break;
+        }
+        case 'blocks': {
+          ctx.rotate(Math.sin(t * 1.7 + toy.phase) * 0.045);
+          ctx.fillStyle = '#c46a76'; ctx.fillRect(-16, -2, 15, 15);
+          ctx.fillStyle = '#6a96c4'; ctx.fillRect(1, -2, 15, 15);
+          ctx.fillStyle = '#d4b46a'; ctx.fillRect(-8, -17, 16, 15);
+          ctx.fillStyle = '#6fb08e';
+          ctx.beginPath();
+          ctx.moveTo(-10, -17); ctx.lineTo(10, -17); ctx.lineTo(0, -30);
+          ctx.closePath();
+          ctx.fill();
+          break;
+        }
+        case 'train': {
+          const roll = Math.sin(t * 1.15) * 11;
+          ctx.translate(roll, 0);
+          ctx.fillStyle = '#c45e6c';
+          roundRectPath(-20, -12, 26, 16, 3); ctx.fill();
+          ctx.fillRect(-6, -21, 12, 10);
+          ctx.fillStyle = '#6e94bf';
+          roundRectPath(10, -9, 18, 13, 3); ctx.fill();
+          ctx.fillStyle = '#d9b974';
+          ctx.beginPath();
+          ctx.arc(-13, 6, 5, 0, Math.PI * 2);
+          ctx.arc(0, 6, 5, 0, Math.PI * 2);
+          ctx.arc(19, 6, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          break;
+        }
+        case 'ball': {
+          const dx = Math.sin(t * 0.95) * 15;
+          ctx.translate(dx, 0);
+          ctx.rotate(dx * 0.09);
+          ctx.fillStyle = '#6d8fc7';
+          ctx.beginPath(); ctx.arc(0, 0, 14, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#ffd98e'; ctx.lineWidth = 3.5;
+          ctx.beginPath(); ctx.moveTo(-13, 0); ctx.lineTo(13, 0); ctx.stroke();
+          break;
+        }
+        case 'robot': {
+          ctx.fillStyle = '#7b8fa8';
+          roundRectPath(-9, -6, 18, 18, 3); ctx.fill();
+          roundRectPath(-7, -18, 14, 11, 3); ctx.fill();
+          ctx.fillStyle = Math.sin(t * 4) > 0 ? '#ffe08a' : '#b86876';
+          ctx.beginPath(); ctx.arc(0, -22, 3, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#d9c07e'; ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.ellipse(-12, 2, 3, Math.abs(Math.sin(t * 2.8)) * 4.5 + 1, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          break;
+        }
+        case 'bunnyDoll': {
+          ctx.fillStyle = '#d6b6c9';
+          ctx.beginPath();
+          ctx.arc(0, 6, 11, 0, Math.PI * 2);
+          ctx.arc(0, -6, 9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.rotate(Math.sin(t * 2.4) * 0.16);
+          ctx.beginPath();
+          ctx.ellipse(-4, -18, 3.2, 9, -0.2, 0, Math.PI * 2);
+          ctx.ellipse(4, -18, 3.2, 9, 0.25, 0, Math.PI * 2);
+          ctx.fill();
+          break;
+        }
+        case 'xylophone': {
+          const cols = ['#c96b78', '#d99e66', '#dec86f', '#72b08d', '#6f96c4'];
+          for (let k = 0; k < 5; k++) {
+            ctx.fillStyle = cols[k];
+            roundRectPath(-20 + k * 8.5, -7 + k * 0.7, 7, 16 - k * 1.4, 2);
+            ctx.fill();
+          }
+          break;
+        }
+        case 'rolyOwl': {
+          ctx.rotate(Math.sin(t * 2.2 + toy.phase) * 0.24);
+          ctx.fillStyle = '#8b73a8';
+          ctx.beginPath(); ctx.ellipse(0, 0, 11, 14, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#fff3c9';
+          ctx.beginPath();
+          ctx.arc(-4, -4, 3.2, 0, Math.PI * 2);
+          ctx.arc(4, -4, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+          break;
+        }
+        case 'popupBook': {
+          ctx.fillStyle = '#5c7ea8';
+          ctx.beginPath();
+          ctx.moveTo(-22, 6); ctx.lineTo(0, 10); ctx.lineTo(22, 6);
+          ctx.lineTo(18, -4); ctx.lineTo(0, 0); ctx.lineTo(-18, -4);
+          ctx.closePath(); ctx.fill();
+          ctx.fillStyle = '#efe6d8';
+          const fl = Math.sin(t * 2.1) * 4.5;
+          ctx.beginPath();
+          ctx.moveTo(0, 4); ctx.lineTo(-8 + fl, -13); ctx.lineTo(6 + fl, -10);
+          ctx.closePath(); ctx.fill();
+          break;
+        }
+        case 'sailboat': {
+          ctx.rotate(Math.sin(t * 1.5 + 2) * 0.09);
+          ctx.fillStyle = '#8c5d54';
+          ctx.beginPath();
+          ctx.moveTo(-14, 2); ctx.lineTo(14, 2); ctx.lineTo(9, 10); ctx.lineTo(-9, 10);
+          ctx.closePath(); ctx.fill();
+          ctx.fillStyle = '#e8e2d5';
+          ctx.beginPath();
+          ctx.moveTo(0, 1); ctx.lineTo(0, -17); ctx.lineTo(12, -2);
+          ctx.closePath(); ctx.fill();
+          break;
+        }
+        case 'musicBox': {
+          ctx.fillStyle = '#73588a';
+          roundRectPath(-12, -6, 24, 15, 3); ctx.fill();
+          ctx.fillStyle = '#ffe299';
+          drawStarPolygon(0, -13, 5, 7, 3.2, t * 1.6); ctx.fill();
+          break;
+        }
+        case 'ringToss': {
+          ctx.fillStyle = '#b58e69';
+          ctx.fillRect(-12, 8, 24, 5);
+          ctx.beginPath();
+          ctx.moveTo(-5, 8); ctx.lineTo(5, 8); ctx.lineTo(2, -16); ctx.lineTo(-2, -16);
+          ctx.closePath(); ctx.fill();
+          ctx.strokeStyle = '#c96f7e'; ctx.lineWidth = 3.2;
+          ctx.beginPath(); ctx.ellipse(0, 5, 10, 3.5, 0, 0, Math.PI * 2); ctx.stroke();
+          ctx.strokeStyle = '#6fa6c9';
+          ctx.beginPath(); ctx.ellipse(0, 0, 8.5, 3, 0.08, 0, Math.PI * 2); ctx.stroke();
+          break;
+        }
+        case 'airplane': {
+          ctx.fillStyle = '#c79b6b';
+          roundRectPath(-15, -4, 28, 9, 4); ctx.fill();
+          ctx.fillStyle = '#6e8fb8';
+          roundRectPath(-5, -10, 10, 20, 3); ctx.fill();
+          ctx.strokeStyle = '#ead8b5'; ctx.lineWidth = 2.5;
+          const p = Math.sin(t * 8) * 10;
+          ctx.beginPath(); ctx.moveTo(14, -p); ctx.lineTo(14, p); ctx.stroke();
+          break;
+        }
+        case 'dino': {
+          ctx.fillStyle = '#6aa387';
+          ctx.beginPath();
+          ctx.arc(0, 3, 10, 0, Math.PI * 2);
+          ctx.arc(8, -8, 7, 0, Math.PI * 2);
+          ctx.fill();
+          const wag = Math.sin(t * 2.9) * 4.5;
+          ctx.beginPath();
+          ctx.moveTo(-8, 4); ctx.lineTo(-20, 1 + wag); ctx.lineTo(-8, 10);
+          ctx.closePath(); ctx.fill();
+          break;
+        }
+        case 'telescope': {
+          ctx.strokeStyle = '#5c4b61'; ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(0, 2); ctx.lineTo(-8, 22);
+          ctx.moveTo(0, 2); ctx.lineTo(8, 22);
+          ctx.stroke();
+          ctx.rotate(-0.45 + Math.sin(t * 0.85) * 0.12);
+          ctx.fillStyle = '#c9a567';
+          roundRectPath(-14, -4, 28, 8, 2); ctx.fill();
+          break;
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 欠陥3解消 (A): 天井にはっきり残って溜まる「星の跡」コレクション描画
+  // Always drawn clearly across the top ceiling band so children watch their stars accumulate!
+  // =========================================================================
+  function drawCeilingStarCollection() {
+    const t = elapsed;
+    ctx.save();
+
+    // Subtle starry constellation rail slots across the ceiling (shows empty slots waiting + bright filled stars!)
+    for (let i = 0; i < MAX_VISIBLE_STAR_SLOTS; i++) {
+      const slot = getStarSlotPosition(i);
+      ctx.strokeStyle = 'rgba(195, 210, 255, 0.22)';
+      ctx.lineWidth = 1.4;
+      drawStarPolygon(slot.x, slot.y, 5, 8.5, 4.0, 0);
+      ctx.stroke();
+    }
+
+    // Golden constellation threads connecting accumulated Star Traces
+    if (starTraces.length > 1) {
+      ctx.strokeStyle = 'rgba(255, 228, 145, 0.48)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      for (let i = 0; i < starTraces.length; i++) {
+        const st = starTraces[i];
+        const ease = 1 - Math.pow(1 - st.flyT, 3);
+        const sx = st.fromX + (st.slotX - st.fromX) * ease;
+        const sy = st.fromY + (st.slotY - st.fromY) * ease;
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.stroke();
+    }
+
+    // Bright, large glowing Star Traces
+    for (let i = 0; i < starTraces.length; i++) {
+      const st = starTraces[i];
+      const ease = 1 - Math.pow(1 - st.flyT, 3);
+      const sx = st.fromX + (st.slotX - st.fromX) * ease;
+      const sy = st.fromY + (st.slotY - st.fromY) * ease;
+      const pulse = 1 + Math.sin(t * 2.8 + st.phase) * 0.16;
+      const rad = st.r * pulse;
+
+      // Flying comet trail while rising to ceiling
+      if (st.flyT < 0.98) {
+        ctx.strokeStyle = 'rgba(255, 232, 150, 0.65)';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(st.fromX + (st.slotX - st.fromX) * Math.max(0, ease - 0.18), st.fromY + (st.slotY - st.fromY) * Math.max(0, ease - 0.18));
+        ctx.lineTo(sx, sy);
+        ctx.stroke();
+      }
+
+      const glow = ctx.createRadialGradient(sx, sy, 2, sx, sy, rad * 3.0);
+      glow.addColorStop(0, 'rgba(255, 248, 195, 0.95)');
+      glow.addColorStop(0.45, 'rgba(255, 212, 115, 0.45)');
+      glow.addColorStop(1, 'rgba(255, 212, 115, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(sx, sy, rad * 3.0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fff9db';
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 1.6;
+      drawStarPolygon(sx, sy, 5, rad * 1.45, rad * 0.64, st.phase * 0.15);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 欠陥3解消 (B): 部屋の端（左右の床際）に並んで増えていく「影の友だちコレクション」描画
+  // Visible in BOTH normal & upside-down rooms! Empty shadow pedestals show slots, unlocked friends line up & wave!
+  // =========================================================================
+  function drawRoomEdgeShadowFriends(isUpsideDownMode) {
+    const t = elapsed;
+
+    for (let i = 0; i < shadowFriends.length; i++) {
+      const sf = shadowFriends[i];
+      const pos = getShadowFriendScreenPos(sf);
+      const scaleBoost = isUpsideDownMode ? 1.12 : 0.98;
+
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.scale(scaleBoost, scaleBoost);
+
+      // Soft shadow puddle pedestal at room edge so the collection lineup is unmistakably readable
+      ctx.fillStyle = sf.unlocked ? 'rgba(12, 9, 26, 0.72)' : 'rgba(18, 15, 38, 0.35)';
+      ctx.strokeStyle = sf.unlocked ? 'rgba(185, 165, 255, 0.5)' : 'rgba(160, 148, 220, 0.22)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(0, 18, 30, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (!sf.unlocked) {
+        // Dotted shadow silhouette slot waiting to be collected!
+        ctx.strokeStyle = 'rgba(175, 162, 235, 0.26)';
+        ctx.fillStyle = 'rgba(10, 8, 24, 0.24)';
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.ellipse(0, -10, 18, 25, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      // Unlocked Shadow Friend! Bobs, blinks, and waves along the edge of the room!
+      const bob = Math.sin(t * 2.1 + i * 0.9) * 5 - (sf.wave > 0 ? Math.sin(sf.wave * Math.PI) * 10 : 0);
+      ctx.translate(0, bob - 10);
+
+      // Backlight rim aura so each shadow friend pops clearly
+      const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, 44);
+      aura.addColorStop(0, isUpsideDownMode ? 'rgba(195, 170, 255, 0.44)' : 'rgba(170, 148, 245, 0.34)');
+      aura.addColorStop(1, 'rgba(170, 148, 245, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, 44, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#06050e';
+      ctx.strokeStyle = 'rgba(202, 186, 255, 0.72)';
+      ctx.lineWidth = 2.0;
+
+      switch (sf.id) {
+        case 'tophat':
+          ctx.beginPath(); ctx.ellipse(0, 8, 17, 23, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          roundRectPath(-13, -34, 26, 20, 3); ctx.fill(); ctx.stroke();
+          roundRectPath(-19, -16, 38, 5, 2.5); ctx.fill(); ctx.stroke();
+          break;
+        case 'bunny':
+          ctx.beginPath();
+          ctx.ellipse(0, 8, 18, 20, 0, 0, Math.PI * 2);
+          ctx.ellipse(-7, -21, 5, 16, -0.15 + Math.sin(t * 2.3) * 0.1, 0, Math.PI * 2);
+          ctx.ellipse(7, -21, 5, 16, 0.15 - Math.sin(t * 2.3) * 0.1, 0, Math.PI * 2);
+          ctx.fill(); ctx.stroke();
+          break;
+        case 'owl':
+          ctx.beginPath();
+          ctx.arc(0, 6, 21, 0, Math.PI * 2);
+          ctx.moveTo(-16, -8); ctx.lineTo(-20, -22); ctx.lineTo(-7, -14);
+          ctx.moveTo(16, -8); ctx.lineTo(20, -22); ctx.lineTo(7, -14);
+          ctx.fill(); ctx.stroke();
+          break;
+        case 'lantern':
+          ctx.beginPath();
+          ctx.moveTo(-18, 24); ctx.quadraticCurveTo(-16, -16, 0, -23);
+          ctx.quadraticCurveTo(16, -16, 18, 24);
+          ctx.closePath(); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#ffe599';
+          ctx.beginPath(); ctx.arc(21, 4 + Math.sin(t * 3) * 3, 5, 0, Math.PI * 2); ctx.fill();
+          break;
+        case 'cat':
+          ctx.beginPath();
+          ctx.ellipse(0, 8, 17, 20, 0, 0, Math.PI * 2);
+          ctx.moveTo(-13, -6); ctx.lineTo(-15, -20); ctx.lineTo(-4, -10);
+          ctx.moveTo(13, -6); ctx.lineTo(15, -20); ctx.lineTo(4, -10);
+          ctx.fill(); ctx.stroke();
+          ctx.strokeStyle = 'rgba(202, 186, 255, 0.72)';
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.moveTo(13, 18); ctx.quadraticCurveTo(30, 8 + Math.sin(t * 2.6) * 7, 24, -6);
+          ctx.stroke();
+          break;
+        case 'crownfrog':
+          ctx.beginPath(); ctx.ellipse(0, 10, 21, 16, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#ffe299';
+          ctx.beginPath();
+          ctx.moveTo(-9, -6); ctx.lineTo(-11, -16); ctx.lineTo(-4, -10);
+          ctx.lineTo(0, -18); ctx.lineTo(4, -10); ctx.lineTo(11, -16); ctx.lineTo(9, -6);
+          ctx.closePath(); ctx.fill();
+          break;
+        case 'mothcape':
+          ctx.beginPath();
+          ctx.ellipse(-12, 6, 14, 21, 0.28, 0, Math.PI * 2);
+          ctx.ellipse(12, 6, 14, 21, -0.28, 0, Math.PI * 2);
+          ctx.arc(0, -10, 11, 0, Math.PI * 2);
+          ctx.fill(); ctx.stroke();
+          break;
+        case 'fox':
+          ctx.beginPath();
+          ctx.ellipse(0, 8, 16, 19, 0, 0, Math.PI * 2);
+          ctx.moveTo(-13, -4); ctx.lineTo(-18, -21); ctx.lineTo(-3, -9);
+          ctx.moveTo(13, -4); ctx.lineTo(18, -21); ctx.lineTo(3, -9);
+          ctx.fill(); ctx.stroke();
+          break;
+      }
+
+      // Friendly glowing eyes
+      if (Math.sin(t * 1.1 + i * 1.7) < 0.96) {
+        ctx.fillStyle = '#fff5c8';
+        ctx.beginPath();
+        ctx.arc(-5.5, 0, 2.7, 0, Math.PI * 2);
+        ctx.arc(5.5, 0, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Upgrade star crown if collected multiple cycles
+      if (sf.level > 0) {
+        ctx.fillStyle = '#ffe599';
+        drawStarPolygon(0, -30, 5, 6.5, 3, t);
+        ctx.fill();
+      }
+
+      // Waving miniature 5-fingered shadow hand!
+      const dir = sf.side === 'L' ? 1 : -1;
+      const waveReach = (sf.wave > 0 || isClasped) ? 1.0 : 0.4;
+      const hx = dir * (18 + waveReach * 10);
+      const hy = -6 - waveReach * 12 + Math.sin(t * 4.2 + i) * 5;
+      drawExpressiveHand(dir * 10, 6, hx, hy, {
+        isShadow: true,
+        scale: 0.34,
+        spread: 1.0,
+        curl: 0.15,
+        time: t * 1.4 + i,
+        glowBoost: waveReach * 0.4
+      });
+
+      ctx.restore();
+    }
+  }
+
+  // Stage 3 Dark Tunnel Overlay
+  function drawDarkTunnelPassage() {
+    const a = Math.sin(Math.min(1, tunnelProgress) * Math.PI);
+    if (a <= 0.01) return;
+
+    ctx.save();
+    ctx.fillStyle = `rgba(4, 3, 12, ${Math.min(0.9, a * 1.15)})`;
+    ctx.fillRect(-260, -180, W + 520, H + 360);
+
+    ctx.translate(W * 0.5, H * 0.5);
+    for (let i = 0; i < tunnelMotifs.length; i++) {
+      const m = tunnelMotifs[i];
+      const fy = ((m.y - tunnelProgress * 820 * m.z) % 880 + 880) % 880 - 440;
+      ctx.save();
+      ctx.translate(m.x * m.z, fy);
+      ctx.globalAlpha = Math.min(1, a * 1.2) * 0.8;
+
+      if (m.kind === 0) {
+        ctx.rotate(m.rot + elapsed * 0.7);
+        ctx.fillStyle = '#8572b5';
+        ctx.beginPath(); ctx.arc(0, 0, 9 * m.z, 0, Math.PI * 2); ctx.fill();
+      } else if (m.kind === 1) {
+        ctx.fillStyle = 'rgba(165, 218, 250, 0.58)';
+        ctx.beginPath(); ctx.arc(0, 0, 8 * m.z, 0, Math.PI * 2); ctx.fill();
+      } else if (m.kind === 2) {
+        ctx.fillStyle = '#fff0bd';
+        ctx.beginPath();
+        ctx.arc(-5, 0, 2.4, 0, Math.PI * 2);
+        ctx.arc(5, 0, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#ffe7a6';
+        drawStarPolygon(0, 0, 4, 6 * m.z, 2.4 * m.z, elapsed + m.phase);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // Pictorial Mute Button (Top-right speaker icon, zero text)
+  function drawSpeakerIcon() {
+    const bx = W - 48, by = 44;
+    ctx.save();
+    ctx.fillStyle = 'rgba(18, 20, 46, 0.5)';
+    ctx.strokeStyle = 'rgba(205, 198, 250, 0.32)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(bx, by, 21, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = soundEnabled ? 'rgba(255, 236, 180, 0.88)' : 'rgba(160, 160, 190, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(bx - 9, by - 4); ctx.lineTo(bx - 4, by - 4);
+    ctx.lineTo(bx + 2, by - 9); ctx.lineTo(bx + 2, by + 9);
+    ctx.lineTo(bx - 4, by + 4); ctx.lineTo(bx - 9, by + 4);
+    ctx.closePath();
+    ctx.fill();
+
+    if (soundEnabled) {
+      ctx.strokeStyle = 'rgba(255, 236, 180, 0.82)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.arc(bx + 3, by, 6, -0.6, 0.6); ctx.stroke();
+      ctx.beginPath(); ctx.arc(bx + 3, by, 10, -0.6, 0.6); ctx.stroke();
+    } else {
+      ctx.strokeStyle = 'rgba(235, 130, 145, 0.8)';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(bx - 8, by - 8); ctx.lineTo(bx + 9, by + 9); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // Master Render
+  // =========================================================================
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    ctx.fillStyle = '#050611';
+    ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    const isUpsideDown = (stage === STAGE.UPSIDE_DOWN || stage === STAGE.SHADOW_FESTIVAL || worldFlip > Math.PI * 0.5);
+
+    // 1. Bedroom & All 12 Furniture + 15 Toys + 18 Decor (flips 180° so furniture sticks to ceiling in Stage 4!)
+    ctx.save();
+    ctx.translate(W * 0.5, H * 0.5);
+    ctx.rotate(worldFlip);
+    ctx.translate(-W * 0.5, -H * 0.5);
+    drawBedroomScene(isUpsideDown);
+    ctx.restore();
+
+    // 2. Accumulation (a): Ceiling Star Traces Constellation Rail (always clearly visible at top ceiling!)
+    drawCeilingStarCollection();
+
+    // 3. Accumulation (b): Shadow Friends Collection lined up neatly along left & right edges of the room!
+    drawRoomEdgeShadowFriends(isUpsideDown);
+
+    // 4. Stage 3 Dark Tunnel Passage Overlay
+    if (stage === STAGE.DARK_TUNNEL) {
+      drawDarkTunnelPassage();
+    }
+
+    // 5. Chain-Reaction Ripples
+    for (let i = 0; i < ripples.length; i++) {
+      const rp = ripples[i];
+      ctx.strokeStyle = rp.color;
+      ctx.globalAlpha = Math.max(0, rp.alpha);
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // 6. Safety Return Tether + LARGE HIGH-CONTRAST 5-FINGERED HANDS!
+    if (stage === STAGE.EARLY_NIGHT || stage === STAGE.MIDNIGHT) {
+      // Visual tether showing letting go always snaps your warm hand back to the cozy blanket
+      drawSafetyReturnTether(CHILD_SHOULDER.x, CHILD_SHOULDER.y + 8, playerHand.x, playerHand.y, false);
+
+      if (isClasped) {
+        drawClaspedPair(CHILD_SHOULDER, UNDER_BED_CAVERN, targetHand.x, targetHand.y, elapsed);
+      } else {
+        const d = Math.hypot(playerHand.x - targetHand.x, playerHand.y - targetHand.y);
+        const closeness = Math.max(0, 1 - d / 220);
+
+        // THE HERO BLACK HAND emerging large & distinct from under the bed!
+        drawExpressiveHand(UNDER_BED_CAVERN.x, UNDER_BED_CAVERN.y + 16, targetHand.x, targetHand.y, {
+          isShadow: true,
+          scale: stage === STAGE.MIDNIGHT ? 1.38 : 1.24,
+          spread: 1.05 + closeness * 0.15,
+          curl: 0.28 - closeness * 0.18,
+          time: elapsed,
+          glowBoost: closeness
+        });
+
+        // Child's controllable warm hand dangling from the bed
+        drawExpressiveHand(CHILD_SHOULDER.x, CHILD_SHOULDER.y, playerHand.x, playerHand.y, {
+          isShadow: false,
+          scale: 1.06,
+          spread: 1.0,
+          curl: pointer.active ? 0.12 : 0.25,
+          time: elapsed + 1.1,
+          glowBoost: closeness
+        });
+      }
+    } else if (stage === STAGE.DARK_TUNNEL) {
+      if (tunnelProgress < 0.65) {
+        drawSafetyReturnTether(W * 0.5, 52, playerHand.x, playerHand.y, false);
+      }
+      drawClaspedPair(
+        { x: playerHand.x - 16, y: -40 },
+        { x: targetHand.x + 16, y: H + 40 },
+        playerHand.x,
+        playerHand.y,
+        elapsed
+      );
+    } else if (stage === STAGE.UPSIDE_DOWN || stage === STAGE.SHADOW_FESTIVAL) {
+      // Upside-Down Room: Furniture is stuck to the ceiling!
+      // Child's warm hand dangles down from the ceiling-stuck bed;
+      // PLAYER'S OWN HAND IS NOW THE GIANT 5-FINGERED BLACK SHADOW HAND!
+      const ceilChildOrigin = { x: W - CHILD_SHOULDER.x, y: H - CHILD_SHOULDER.y - 10 };
+      const ceilCavernOrigin = { x: W - UNDER_BED_CAVERN.x, y: H - UNDER_BED_CAVERN.y - 12 };
+
+      drawSafetyReturnTether(ceilChildOrigin.x, ceilChildOrigin.y + 18, targetHand.x, targetHand.y, true);
+
+      if (isClasped || stage === STAGE.SHADOW_FESTIVAL) {
+        drawClaspedPair(ceilChildOrigin, ceilCavernOrigin, targetHand.x, targetHand.y, elapsed);
+      } else {
+        const d = Math.hypot(playerHand.x - targetHand.x, playerHand.y - targetHand.y);
+        const closeness = Math.max(0, 1 - d / 220);
+
+        // Child's warm hand peeking down from the ceiling-stuck bed
+        drawExpressiveHand(ceilChildOrigin.x, ceilChildOrigin.y, targetHand.x, targetHand.y, {
+          isShadow: false,
+          scale: 1.05,
+          spread: 1.0,
+          curl: 0.25 - closeness * 0.14,
+          time: elapsed + 0.9,
+          glowBoost: closeness
+        });
+
+        // PLAYER'S CONTROLLABLE LARGE BLACK HAND!
+        // Subtle glowing ring around player's black palm so child immediately feels "this black hand is MY finger now!"
+        ctx.save();
+        ctx.strokeStyle = `rgba(215, 198, 255, ${0.42 + Math.sin(elapsed * 4) * 0.15})`;
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([7, 6]);
+        ctx.beginPath();
+        ctx.arc(playerHand.x, playerHand.y, 48 + Math.sin(elapsed * 3.5) * 4, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        drawExpressiveHand(ceilCavernOrigin.x, ceilCavernOrigin.y, playerHand.x, playerHand.y, {
+          isShadow: true,
+          scale: 1.38,
+          spread: 1.1,
+          curl: pointer.active ? 0.1 : 0.26,
+          time: elapsed,
+          glowBoost: 0.45 + closeness * 0.55
+        });
+      }
+    }
+
+    // 7. Sparkle Particles
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // 8. Subtle Doki-Doki Atmospheric Vignette when hands draw close or pull under the bed
+    const distNow = Math.hypot(playerHand.x - targetHand.x, playerHand.y - targetHand.y);
+    const thrill = isClasped ? (0.32 + pullDepth * 0.34) : Math.max(0, (1 - distNow / 220) * 0.26);
+    if (thrill > 0.01) {
+      const vig = ctx.createRadialGradient(W * 0.5, H * 0.5, W * 0.28, W * 0.5, H * 0.5, W * 0.74);
+      vig.addColorStop(0, 'rgba(0,0,0,0)');
+      vig.addColorStop(1, `rgba(4, 2, 15, ${thrill})`);
+      ctx.fillStyle = vig;
+      ctx.fillRect(-260, -180, W + 520, H + 360);
+    }
+
+    // 9. Pictorial Sound Toggle
+    drawSpeakerIcon();
+
+    ctx.restore();
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+    lastNow = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
