@@ -1,0 +1,3476 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>なおす たび に ちょっと ちがう もの に なる</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #3d2516;
+    touch-action: none;
+  }
+  #gameCanvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================
+  // 論理画面サイズとキャンバス初期化 (iPad横画面 1280x800)
+  // =========================================================
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  const W = 1280;
+  const H = 800;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = 1;
+
+  function resizeCanvas() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const winW = window.innerWidth;
+    const winH = window.innerHeight;
+    canvas.width = Math.floor(winW * dpr);
+    canvas.height = Math.floor(winH * dpr);
+    viewScale = Math.min(winW / W, winH / H);
+    viewOffsetX = (winW - W * viewScale) * 0.5;
+    viewOffsetY = (winH - H * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  function screenToWorld(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  function roundRectPath(c, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  // =========================================================
+  // Web Audio API サウンド＆鳴き声シンセサイザー (外部音源なし)
+  // =========================================================
+  const Sound = {
+    ctx: null,
+    unlocked: false,
+
+    unlock() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) {
+          try { this.ctx = new AC(); } catch (e) { this.ctx = null; }
+        }
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      this.unlocked = true;
+    },
+
+    tone(freq, type, dur, vol = 0.15, delay = 0, slideTo = null) {
+      if (!this.ctx || !this.unlocked) return;
+      try {
+        const t0 = this.ctx.currentTime + delay;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, t0);
+        if (slideTo !== null) {
+          osc.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t0 + dur);
+        }
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(vol, t0 + Math.min(0.02, dur * 0.25));
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.02);
+      } catch (e) {}
+    },
+
+    playShatter(stage) {
+      const base = 520 + stage * 55;
+      for (let i = 0; i < 6; i++) {
+        this.tone(base + i * 140 + Math.random() * 60, 'triangle', 0.12, 0.13, i * 0.024, base * 0.72);
+      }
+      this.tone(250, 'sine', 0.16, 0.15, 0, 115);
+    },
+
+    playPickup() {
+      this.tone(380, 'sine', 0.09, 0.13, 0, 590);
+    },
+
+    playMagnetPull() {
+      this.tone(480, 'sine', 0.08, 0.1, 0, 740);
+    },
+
+    playBounceReturn() {
+      this.tone(330, 'sine', 0.11, 0.08, 0, 250);
+    },
+
+    playSnap(idx) {
+      const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+      const f = scale[idx % scale.length];
+      this.tone(f, 'triangle', 0.16, 0.17, 0, f * 1.06);
+      this.tone(f * 2, 'sine', 0.12, 0.08, 0.02);
+    },
+
+    playTransformPop(chainDepth = 0) {
+      // パッ！ポヨン！とすり替わる分かりやすい変身音
+      const mult = Math.pow(1.12, chainDepth * 2);
+      this.tone(240 * mult, 'sine', 0.12, 0.18, 0, 720 * mult);
+      this.tone(520 * mult, 'triangle', 0.24, 0.18, 0.07, 1180 * mult);
+      this.tone(1040 * mult, 'sine', 0.18, 0.12, 0.14, 1560 * mult);
+    },
+
+    playChainZap(chainDepth = 1) {
+      const base = 660 + chainDepth * 140;
+      for (let i = 0; i < 4; i++) {
+        this.tone(base + i * 185, 'sine', 0.07, 0.09, i * 0.03);
+      }
+    },
+
+    playComplete(stage) {
+      const notes = stage >= 4
+        ? [523.25, 659.25, 783.99, 1046.5, 1318.5]
+        : [440, 554.37, 659.25, 880];
+      notes.forEach((n, i) => {
+        this.tone(n, 'triangle', 0.27, 0.15, i * 0.065);
+        this.tone(n * 1.5, 'sine', 0.2, 0.07, i * 0.065 + 0.02);
+      });
+    },
+
+    playCreatureVoice(voiceStyle = 'chirp', quiet = false) {
+      const v = quiet ? 0.07 : 0.15;
+      if (voiceStyle === 'meow') {
+        this.tone(540, 'triangle', 0.14, v, 0, 770);
+        this.tone(770, 'triangle', 0.22, v, 0.11, 460);
+      } else if (voiceStyle === 'quack') {
+        this.tone(330, 'sawtooth', 0.11, v * 0.7, 0, 260);
+        this.tone(350, 'sawtooth', 0.13, v * 0.7, 0.13, 250);
+      } else if (voiceStyle === 'horn') {
+        this.tone(392, 'triangle', 0.12, v, 0, 415);
+        this.tone(523.25, 'triangle', 0.22, v, 0.12, 540);
+      } else if (voiceStyle === 'ribbit') {
+        this.tone(210, 'square', 0.08, v * 0.5, 0, 420);
+        this.tone(250, 'square', 0.1, v * 0.5, 0.1, 520);
+      } else {
+        const f = 590 + Math.random() * 230;
+        this.tone(f, 'sine', 0.1, v, 0, f * 1.38);
+        this.tone(f * 1.25, 'sine', 0.12, v, 0.09, f * 0.9);
+        this.tone(f * 1.5, 'triangle', 0.14, v * 0.8, 0.17, f * 1.8);
+      }
+    },
+
+    playShelfArrive() {
+      [587.33, 783.99, 1046.5, 1318.5].forEach((f, i) => {
+        this.tone(f, 'triangle', 0.18, 0.13, i * 0.05);
+      });
+    },
+
+    playDecor(kind) {
+      if (kind === 'cat') this.playCreatureVoice('meow', false);
+      else if (kind === 'clock') {
+        this.tone(660, 'sine', 0.1, 0.11, 0);
+        this.tone(523, 'sine', 0.14, 0.11, 0.12);
+      } else {
+        this.tone(720 + Math.random() * 300, 'sine', 0.12, 0.09, 0, 980);
+      }
+    }
+  };
+
+  // =========================================================
+  // 直せる物 全10種類 (8種以上)
+  // =========================================================
+  const BASE_ITEMS = [
+    {
+      id: 'cup', color: '#59b9f7', accent: '#ffffff',
+      draw(c) {
+        c.lineWidth = 16;
+        c.strokeStyle = '#3da0e3';
+        c.beginPath();
+        c.arc(68, 8, 34, -Math.PI * 0.45, Math.PI * 0.45);
+        c.stroke();
+        c.fillStyle = '#59b9f7';
+        roundRectPath(c, -72, -68, 144, 146, 26);
+        c.fill();
+        c.lineWidth = 4;
+        c.strokeStyle = '#2d7fb8';
+        c.stroke();
+        c.fillStyle = '#dff3ff';
+        c.beginPath();
+        c.ellipse(0, -64, 68, 16, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#ffffff';
+        [[-36, -15], [0, 5], [36, -15], [-24, 38], [24, 38]].forEach(([x, y]) => {
+          c.beginPath();
+          c.arc(x, y, 10, 0, Math.PI * 2);
+          c.fill();
+        });
+      }
+    },
+    {
+      id: 'plate', color: '#fff5dc', accent: '#4b7bec',
+      draw(c) {
+        c.fillStyle = '#fff5dc';
+        c.beginPath();
+        c.arc(0, 0, 96, 0, Math.PI * 2);
+        c.fill();
+        c.lineWidth = 5;
+        c.strokeStyle = '#d1b88a';
+        c.stroke();
+        c.lineWidth = 7;
+        c.strokeStyle = '#4b7bec';
+        c.beginPath();
+        c.arc(0, 0, 78, 0, Math.PI * 2);
+        c.stroke();
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.arc(0, 0, 62, 0, Math.PI * 2);
+        c.stroke();
+        c.fillStyle = '#ff7675';
+        for (let i = 0; i < 6; i++) {
+          const a = (i * Math.PI) / 3;
+          c.beginPath();
+          c.arc(Math.cos(a) * 20, Math.sin(a) * 20, 13, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.fillStyle = '#ffd166';
+        c.beginPath();
+        c.arc(0, 0, 13, 0, Math.PI * 2);
+        c.fill();
+      }
+    },
+    {
+      id: 'robot', color: '#95afc0', accent: '#eb4d4b',
+      draw(c) {
+        c.strokeStyle = '#535c68';
+        c.lineWidth = 6;
+        c.beginPath();
+        c.moveTo(0, -82);
+        c.lineTo(0, -104);
+        c.stroke();
+        c.fillStyle = '#eb4d4b';
+        c.beginPath();
+        c.arc(0, -106, 11, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#95afc0';
+        roundRectPath(c, -52, -82, 104, 66, 14);
+        c.fill();
+        c.lineWidth = 4;
+        c.strokeStyle = '#535c68';
+        c.stroke();
+        c.fillStyle = '#ffeaa7';
+        c.beginPath();
+        c.arc(-22, -52, 12, 0, Math.PI * 2);
+        c.arc(22, -52, 12, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#7ed6df';
+        roundRectPath(c, -68, -12, 136, 96, 18);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#ffffff';
+        roundRectPath(c, -42, 8, 84, 38, 8);
+        c.fill();
+        c.strokeStyle = '#eb4d4b';
+        c.lineWidth = 4;
+        c.beginPath();
+        c.moveTo(-28, 36);
+        c.lineTo(-8, 18);
+        c.lineTo(10, 32);
+        c.lineTo(28, 16);
+        c.stroke();
+        ['#eb4d4b', '#f9ca24', '#6ab04c'].forEach((col, idx) => {
+          c.fillStyle = col;
+          c.beginPath();
+          c.arc(-26 + idx * 26, 64, 8, 0, Math.PI * 2);
+          c.fill();
+        });
+      }
+    },
+    {
+      id: 'teapot', color: '#ff9ff3', accent: '#f368e0',
+      draw(c) {
+        c.lineWidth = 18;
+        c.lineCap = 'round';
+        c.strokeStyle = '#f368e0';
+        c.beginPath();
+        c.moveTo(-58, 12);
+        c.quadraticCurveTo(-98, -10, -92, -46);
+        c.stroke();
+        c.lineWidth = 14;
+        c.beginPath();
+        c.arc(66, 4, 32, -Math.PI * 0.48, Math.PI * 0.48);
+        c.stroke();
+        c.fillStyle = '#ff9ff3';
+        c.beginPath();
+        c.ellipse(0, 14, 76, 66, 0, 0, Math.PI * 2);
+        c.fill();
+        c.lineWidth = 4;
+        c.strokeStyle = '#be2edd';
+        c.stroke();
+        c.fillStyle = '#f368e0';
+        c.beginPath();
+        c.ellipse(0, -48, 46, 15, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#ffeaa7';
+        c.beginPath();
+        c.arc(0, -66, 12, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.strokeStyle = '#fff';
+        c.lineWidth = 4;
+        c.beginPath();
+        c.moveTo(-56, 16);
+        c.quadraticCurveTo(0, 34, 56, 16);
+        c.stroke();
+      }
+    },
+    {
+      id: 'plantpot', color: '#e17055', accent: '#00b894',
+      draw(c) {
+        c.strokeStyle = '#009432';
+        c.lineWidth = 8;
+        c.beginPath();
+        c.moveTo(0, -18);
+        c.lineTo(0, -76);
+        c.stroke();
+        c.fillStyle = '#00b894';
+        c.beginPath();
+        c.ellipse(-28, -46, 26, 14, -0.4, 0, Math.PI * 2);
+        c.ellipse(28, -52, 26, 14, 0.4, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#ffeaa7';
+        for (let i = 0; i < 5; i++) {
+          const a = (i * Math.PI * 2) / 5;
+          c.beginPath();
+          c.arc(Math.cos(a) * 16, -84 + Math.sin(a) * 16, 11, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.fillStyle = '#fd79a8';
+        c.beginPath();
+        c.arc(0, -84, 10, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#e17055';
+        c.beginPath();
+        c.moveTo(-64, -10);
+        c.lineTo(64, -10);
+        c.lineTo(48, 86);
+        c.lineTo(-48, 86);
+        c.closePath();
+        c.fill();
+        c.lineWidth = 4;
+        c.strokeStyle = '#b33939';
+        c.stroke();
+        c.fillStyle = '#fab1a0';
+        roundRectPath(c, -74, -26, 148, 24, 8);
+        c.fill();
+        c.stroke();
+      }
+    },
+    {
+      id: 'clock', color: '#ffd166', accent: '#ef476f',
+      draw(c) {
+        c.fillStyle = '#ef476f';
+        c.beginPath();
+        c.arc(-54, -72, 24, Math.PI * 0.8, Math.PI * 1.95);
+        c.fill();
+        c.beginPath();
+        c.arc(54, -72, 24, Math.PI * 1.05, Math.PI * 2.2);
+        c.fill();
+        c.lineWidth = 10;
+        c.lineCap = 'round';
+        c.strokeStyle = '#8d6e63';
+        c.beginPath();
+        c.moveTo(-45, 70);
+        c.lineTo(-60, 94);
+        c.moveTo(45, 70);
+        c.lineTo(60, 94);
+        c.stroke();
+        c.fillStyle = '#ffd166';
+        c.beginPath();
+        c.arc(0, 4, 82, 0, Math.PI * 2);
+        c.fill();
+        c.lineWidth = 5;
+        c.strokeStyle = '#d9822b';
+        c.stroke();
+        c.fillStyle = '#ffffff';
+        c.beginPath();
+        c.arc(0, 4, 64, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#576574';
+        for (let i = 0; i < 12; i++) {
+          const a = (i * Math.PI) / 6;
+          c.beginPath();
+          c.arc(Math.cos(a) * 52, 4 + Math.sin(a) * 52, i % 3 === 0 ? 5 : 3, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.strokeStyle = '#222f3e';
+        c.lineWidth = 6;
+        c.beginPath();
+        c.moveTo(0, 4);
+        c.lineTo(0, -34);
+        c.moveTo(0, 4);
+        c.lineTo(28, 16);
+        c.stroke();
+        c.fillStyle = '#ef476f';
+        c.beginPath();
+        c.arc(0, 4, 7, 0, Math.PI * 2);
+        c.fill();
+      }
+    },
+    {
+      id: 'piggy', color: '#ffb8b8', accent: '#ff85a2',
+      draw(c) {
+        c.fillStyle = '#ff9aa2';
+        c.beginPath();
+        c.moveTo(-48, -48);
+        c.lineTo(-66, -86);
+        c.lineTo(-20, -68);
+        c.closePath();
+        c.fill();
+        c.beginPath();
+        c.moveTo(42, -52);
+        c.lineTo(58, -86);
+        c.lineTo(16, -68);
+        c.closePath();
+        c.fill();
+        roundRectPath(c, -56, 54, 26, 34, 10);
+        c.fill();
+        roundRectPath(c, 28, 54, 26, 34, 10);
+        c.fill();
+        c.strokeStyle = '#ff758f';
+        c.lineWidth = 6;
+        c.beginPath();
+        c.arc(84, -4, 12, 0, Math.PI * 1.6);
+        c.stroke();
+        c.fillStyle = '#ffb8c6';
+        c.beginPath();
+        c.ellipse(0, 4, 84, 68, 0, 0, Math.PI * 2);
+        c.fill();
+        c.lineWidth = 4;
+        c.strokeStyle = '#e06c88';
+        c.stroke();
+        c.fillStyle = '#6d4c41';
+        roundRectPath(c, -22, -54, 44, 9, 4);
+        c.fill();
+        c.fillStyle = '#ff85a2';
+        c.beginPath();
+        c.ellipse(-42, 8, 26, 20, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#882d45';
+        c.beginPath();
+        c.ellipse(-49, 8, 4.5, 7, 0, 0, Math.PI * 2);
+        c.ellipse(-35, 8, 4.5, 7, 0, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#2d3436';
+        c.beginPath();
+        c.arc(-32, -22, 6, 0, Math.PI * 2);
+        c.fill();
+      }
+    },
+    {
+      id: 'lamp', color: '#ffbe76', accent: '#f0932b',
+      draw(c) {
+        c.fillStyle = '#dff9fb';
+        roundRectPath(c, -48, 68, 96, 22, 10);
+        c.fill();
+        c.lineWidth = 4;
+        c.strokeStyle = '#7ed6df';
+        c.stroke();
+        c.fillStyle = '#c7ecee';
+        c.beginPath();
+        c.ellipse(0, 36, 30, 38, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.strokeStyle = '#d35400';
+        c.lineWidth = 3;
+        c.beginPath();
+        c.moveTo(34, -4);
+        c.lineTo(34, 34);
+        c.stroke();
+        c.fillStyle = '#f9ca24';
+        c.beginPath();
+        c.arc(34, 38, 7, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#ffbe76';
+        c.beginPath();
+        c.moveTo(-48, -82);
+        c.lineTo(48, -82);
+        c.lineTo(80, -4);
+        c.lineTo(-80, -4);
+        c.closePath();
+        c.fill();
+        c.lineWidth = 4;
+        c.strokeStyle = '#e67e22';
+        c.stroke();
+        c.strokeStyle = '#ff7979';
+        c.lineWidth = 7;
+        [-34, 0, 34].forEach(x => {
+          c.beginPath();
+          c.moveTo(x * 0.65, -78);
+          c.lineTo(x * 1.15, -8);
+          c.stroke();
+        });
+      }
+    },
+    {
+      id: 'vase', color: '#2bcbba', accent: '#fed330',
+      draw(c) {
+        c.fillStyle = '#2bcbba';
+        c.beginPath();
+        c.moveTo(-36, -86);
+        c.quadraticCurveTo(-22, -46, -64, 10);
+        c.quadraticCurveTo(-78, 76, -38, 90);
+        c.lineTo(38, 90);
+        c.quadraticCurveTo(78, 76, 64, 10);
+        c.quadraticCurveTo(22, -46, 36, -86);
+        c.closePath();
+        c.fill();
+        c.lineWidth = 4.5;
+        c.strokeStyle = '#0fb9b1';
+        c.stroke();
+        c.fillStyle = '#fed330';
+        roundRectPath(c, -42, -94, 84, 16, 8);
+        c.fill();
+        c.stroke();
+        c.strokeStyle = '#fed330';
+        c.lineWidth = 6;
+        c.beginPath();
+        c.moveTo(-58, 22);
+        c.quadraticCurveTo(-28, 4, 0, 22);
+        c.quadraticCurveTo(28, 40, 58, 22);
+        c.stroke();
+      }
+    },
+    {
+      id: 'car', color: '#ff5252', accent: '#34ace0',
+      draw(c) {
+        c.fillStyle = '#ff5252';
+        c.beginPath();
+        c.moveTo(-88, 36);
+        c.lineTo(-88, -2);
+        c.quadraticCurveTo(-84, -20, -54, -22);
+        c.quadraticCurveTo(-36, -68, 12, -68);
+        c.quadraticCurveTo(52, -68, 66, -20);
+        c.quadraticCurveTo(92, -16, 92, 12);
+        c.lineTo(92, 36);
+        c.closePath();
+        c.fill();
+        c.lineWidth = 4;
+        c.strokeStyle = '#b33939';
+        c.stroke();
+        c.fillStyle = '#70d6ff';
+        c.beginPath();
+        c.moveTo(-38, -20);
+        c.quadraticCurveTo(-24, -54, 10, -54);
+        c.quadraticCurveTo(38, -54, 50, -20);
+        c.closePath();
+        c.fill();
+        c.fillStyle = '#ffeaa7';
+        c.beginPath();
+        c.arc(-82, 8, 10, 0, Math.PI * 2);
+        c.fill();
+        [-48, 48].forEach(wx => {
+          c.fillStyle = '#2f3542';
+          c.beginPath();
+          c.arc(wx, 42, 26, 0, Math.PI * 2);
+          c.fill();
+          c.fillStyle = '#dfe4ea';
+          c.beginPath();
+          c.arc(wx, 42, 12, 0, Math.PI * 2);
+          c.fill();
+        });
+      }
+    }
+  ];
+
+  // =========================================================
+  // すり替わりパーツ 全18種類 (15種以上・明るく大きくカラフルなイラスト)
+  // =========================================================
+  const MUTATION_PARTS = [
+    {
+      id: 'banana', role: 'fun', voice: 'chirp', cardBg: '#fff7c2',
+      draw(c, t) {
+        c.save();
+        c.rotate(Math.sin(t * 3.2) * 0.1);
+        c.fillStyle = '#ffdf22';
+        c.strokeStyle = '#b88300';
+        c.lineWidth = 4;
+        c.beginPath();
+        c.moveTo(-18, 34);
+        c.quadraticCurveTo(-44, -6, 8, -42);
+        c.quadraticCurveTo(26, -48, 28, -34);
+        c.quadraticCurveTo(-6, -4, 12, 30);
+        c.quadraticCurveTo(4, 44, -18, 34);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        // ハイライト筋
+        c.strokeStyle = '#fff8a6';
+        c.lineWidth = 4;
+        c.beginPath();
+        c.moveTo(-12, 22);
+        c.quadraticCurveTo(-24, -4, 10, -30);
+        c.stroke();
+        // ヘタ
+        c.fillStyle = '#6d4c41';
+        c.beginPath();
+        c.arc(24, -39, 6, 0, Math.PI * 2);
+        c.arc(-12, 35, 5, 0, Math.PI * 2);
+        c.fill();
+        c.restore();
+      }
+    },
+    {
+      id: 'tire', role: 'roll', voice: 'chirp', cardBg: '#e4f5ff',
+      draw(c, t) {
+        c.save();
+        c.rotate(t * 2.5);
+        c.fillStyle = '#2d3436';
+        c.strokeStyle = '#111517';
+        c.lineWidth = 3.5;
+        c.beginPath();
+        c.arc(0, 0, 36, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.strokeStyle = '#747d8c';
+        c.lineWidth = 4.5;
+        for (let i = 0; i < 8; i++) {
+          const a = (i * Math.PI) / 4;
+          c.beginPath();
+          c.moveTo(Math.cos(a) * 24, Math.sin(a) * 24);
+          c.lineTo(Math.cos(a) * 35, Math.sin(a) * 35);
+          c.stroke();
+        }
+        c.fillStyle = '#48dbfb';
+        c.strokeStyle = '#0abde3';
+        c.lineWidth = 3;
+        c.beginPath();
+        c.arc(0, 0, 19, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#ff6b6b';
+        c.beginPath();
+        c.arc(0, 0, 8, 0, Math.PI * 2);
+        c.fill();
+        c.restore();
+      }
+    },
+    {
+      id: 'catear', role: 'ear', voice: 'meow', cardBg: '#ffe8f2',
+      draw(c, t) {
+        c.save();
+        const twitch = Math.sin(t * 7) > 0.85 ? 0.22 : Math.sin(t * 2) * 0.05;
+        c.rotate(twitch);
+        c.fillStyle = '#ff9f43';
+        c.strokeStyle = '#a34e09';
+        c.lineWidth = 4;
+        c.beginPath();
+        c.moveTo(-32, 26);
+        c.quadraticCurveTo(-28, -28, 0, -40);
+        c.quadraticCurveTo(28, -28, 32, 26);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#ff9ff3';
+        c.beginPath();
+        c.moveTo(-19, 20);
+        c.quadraticCurveTo(-15, -15, 0, -26);
+        c.quadraticCurveTo(15, -15, 19, 20);
+        c.closePath();
+        c.fill();
+        // ネコひげ飾り
+        c.strokeStyle = '#a34e09';
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.moveTo(-34, 18);
+        c.lineTo(-20, 16);
+        c.moveTo(34, 18);
+        c.lineTo(20, 16);
+        c.stroke();
+        c.restore();
+      }
+    },
+    {
+      id: 'wing', role: 'fly', voice: 'chirp', cardBg: '#e2f8ff',
+      draw(c, t) {
+        c.save();
+        const flap = Math.sin(t * 6.5) * 0.35;
+        c.rotate(flap);
+        const cols = ['#74b9ff', '#a3deff', '#ffffff'];
+        c.strokeStyle = '#0984e3';
+        c.lineWidth = 3.5;
+        for (let i = 2; i >= 0; i--) {
+          c.fillStyle = cols[2 - i];
+          c.beginPath();
+          c.ellipse(6 + i * 8, -10 + i * 12, 32 - i * 4, 14, -0.25 + i * 0.18, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
+        }
+        c.restore();
+      }
+    },
+    {
+      id: 'eyeball', role: 'eye', voice: 'chirp', cardBg: '#e6fff7',
+      draw(c, t, lookAngle = 0) {
+        c.save();
+        const blink = Math.sin(t * 1.9 + 1.3) > 0.96;
+        c.fillStyle = '#ffffff';
+        c.strokeStyle = '#2d3436';
+        c.lineWidth = 4;
+        c.beginPath();
+        c.arc(0, 0, 31, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        if (blink) {
+          c.fillStyle = '#ffeaa7';
+          c.beginPath();
+          c.arc(0, 0, 30, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
+          c.beginPath();
+          c.moveTo(-20, 2);
+          c.quadraticCurveTo(0, 10, 20, 2);
+          c.stroke();
+        } else {
+          const lx = Math.cos(lookAngle) * 7;
+          const ly = Math.sin(lookAngle) * 7;
+          c.fillStyle = '#00d2d3';
+          c.beginPath();
+          c.arc(lx, ly, 17, 0, Math.PI * 2);
+          c.fill();
+          c.fillStyle = '#1e272e';
+          c.beginPath();
+          c.arc(lx, ly, 9.5, 0, Math.PI * 2);
+          c.fill();
+          c.fillStyle = '#ffffff';
+          c.beginPath();
+          c.arc(lx - 5, ly - 5, 4.5, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.restore();
+      }
+    },
+    {
+      id: 'tentacle', role: 'dance', voice: 'chirp', cardBg: '#ffe6f7',
+      draw(c, t) {
+        c.save();
+        const w1 = Math.sin(t * 4.5) * 14;
+        const w2 = Math.cos(t * 4.5) * 16;
+        c.lineCap = 'round';
+        c.strokeStyle = '#a31b63';
+        c.lineWidth = 24;
+        c.beginPath();
+        c.moveTo(0, 28);
+        c.bezierCurveTo(w1, 4, -w2, -16, w1 * 0.8, -36);
+        c.stroke();
+        c.strokeStyle = '#ff5e9c';
+        c.lineWidth = 18;
+        c.stroke();
+        c.fillStyle = '#fff275';
+        [0.18, 0.48, 0.78].forEach((p, idx) => {
+          const sx = w1 * p * 0.5 + (idx % 2 === 0 ? 8 : -8);
+          const sy = 20 - p * 48;
+          c.beginPath();
+          c.arc(sx, sy, 5.5, 0, Math.PI * 2);
+          c.fill();
+        });
+        c.restore();
+      }
+    },
+    {
+      id: 'beak', role: 'mouth', voice: 'quack', cardBg: '#fff1d6',
+      draw(c, t) {
+        c.save();
+        const open = Math.max(0, Math.sin(t * 5.2)) * 0.3;
+        c.fillStyle = '#ffa502';
+        c.strokeStyle = '#b35900';
+        c.lineWidth = 3.5;
+        c.save();
+        c.rotate(-open);
+        c.beginPath();
+        c.moveTo(-20, 0);
+        c.quadraticCurveTo(8, -26, 36, -4);
+        c.lineTo(-20, 3);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.restore();
+        c.save();
+        c.rotate(open);
+        c.beginPath();
+        c.moveTo(-20, 3);
+        c.lineTo(30, 5);
+        c.quadraticCurveTo(6, 24, -20, 8);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.restore();
+        c.restore();
+      }
+    },
+    {
+      id: 'windup', role: 'spin', voice: 'chirp', cardBg: '#fff7d1',
+      draw(c, t) {
+        c.save();
+        const scaleX = Math.max(0.35, Math.abs(Math.cos(t * 3.2)));
+        c.fillStyle = '#ffd32a';
+        c.strokeStyle = '#9c6c00';
+        c.lineWidth = 4;
+        roundRectPath(c, -6, -6, 12, 34, 5);
+        c.fill();
+        c.stroke();
+        c.save();
+        c.translate(0, -14);
+        c.scale(scaleX, 1);
+        c.beginPath();
+        c.arc(-16, -6, 15, 0, Math.PI * 2);
+        c.arc(16, -6, 15, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#fff7d1';
+        c.beginPath();
+        c.arc(-16, -6, 6, 0, Math.PI * 2);
+        c.arc(16, -6, 6, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.restore();
+        c.restore();
+      }
+    },
+    {
+      id: 'icecream', role: 'fun', voice: 'chirp', cardBg: '#ffeaf5',
+      draw(c, t) {
+        c.save();
+        c.rotate(Math.sin(t * 2.5) * 0.08);
+        c.fillStyle = '#e59866';
+        c.strokeStyle = '#935116';
+        c.lineWidth = 3.5;
+        c.beginPath();
+        c.moveTo(-20, 4);
+        c.lineTo(20, 4);
+        c.lineTo(0, 40);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#ff9ff3';
+        c.strokeStyle = '#be2edd';
+        roundRectPath(c, -24, -9, 48, 16, 8);
+        c.fill();
+        c.stroke();
+        roundRectPath(c, -18, -22, 36, 15, 7.5);
+        c.fill();
+        c.stroke();
+        c.beginPath();
+        c.arc(0, -28, 12, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#ff3f34';
+        c.beginPath();
+        c.arc(2, -39, 7.5, 0, Math.PI * 2);
+        c.fill();
+        c.restore();
+      }
+    },
+    {
+      id: 'claw', role: 'fun', voice: 'chirp', cardBg: '#ffe5e5',
+      draw(c, t) {
+        c.save();
+        const pinch = Math.abs(Math.sin(t * 4.5)) * 0.34;
+        c.fillStyle = '#ff4757';
+        c.strokeStyle = '#991b27';
+        c.lineWidth = 3.5;
+        c.save();
+        c.rotate(-pinch);
+        c.beginPath();
+        c.arc(0, -4, 28, Math.PI * 0.9, Math.PI * 2.05);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.restore();
+        c.save();
+        c.rotate(pinch);
+        c.beginPath();
+        c.arc(0, 4, 24, 0, Math.PI * 1.05);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.restore();
+        c.restore();
+      }
+    },
+    {
+      id: 'mushroom', role: 'fun', voice: 'chirp', cardBg: '#ffe8e6',
+      draw(c, t) {
+        c.save();
+        const sq = 1 + Math.sin(t * 4) * 0.08;
+        c.scale(1 / sq, sq);
+        c.fillStyle = '#fff5e6';
+        c.strokeStyle = '#8d6e63';
+        c.lineWidth = 3.5;
+        roundRectPath(c, -12, -2, 24, 34, 9);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#ff3f34';
+        c.strokeStyle = '#9e1c14';
+        c.beginPath();
+        c.arc(0, 2, 32, Math.PI, Math.PI * 2);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#ffffff';
+        [[-15, -9, 6], [3, -19, 7], [17, -9, 5.5]].forEach(([x, y, r]) => {
+          c.beginPath();
+          c.arc(x, y, r, 0, Math.PI * 2);
+          c.fill();
+        });
+        c.restore();
+      }
+    },
+    {
+      id: 'propeller', role: 'fly', voice: 'chirp', cardBg: '#e3f9ff',
+      draw(c, t) {
+        c.save();
+        c.fillStyle = '#ffd32a';
+        c.strokeStyle = '#b37400';
+        c.lineWidth = 3.5;
+        c.beginPath();
+        c.arc(0, 22, 18, Math.PI, Math.PI * 2);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.strokeStyle = '#576574';
+        c.lineWidth = 7;
+        c.beginPath();
+        c.moveTo(0, 8);
+        c.lineTo(0, -10);
+        c.stroke();
+        c.save();
+        c.translate(0, -12);
+        c.rotate(t * 10);
+        c.fillStyle = '#18dcff';
+        c.strokeStyle = '#067d9c';
+        c.lineWidth = 3;
+        c.beginPath();
+        c.ellipse(-21, 0, 20, 8, 0, 0, Math.PI * 2);
+        c.ellipse(21, 0, 20, 8, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#ff4757';
+        c.beginPath();
+        c.arc(0, 0, 8, 0, Math.PI * 2);
+        c.fill();
+        c.restore();
+        c.restore();
+      }
+    },
+    {
+      id: 'fishtail', role: 'dance', voice: 'chirp', cardBg: '#dffcf3',
+      draw(c, t) {
+        c.save();
+        c.rotate(Math.sin(t * 5.8) * 0.28);
+        c.fillStyle = '#1dd1a1';
+        c.strokeStyle = '#0a7a5c';
+        c.lineWidth = 3.5;
+        c.beginPath();
+        c.moveTo(0, 28);
+        c.quadraticCurveTo(-16, 4, -32, -24);
+        c.quadraticCurveTo(-8, -18, 0, -2);
+        c.quadraticCurveTo(8, -18, 32, -24);
+        c.quadraticCurveTo(16, 4, 0, 28);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.restore();
+      }
+    },
+    {
+      id: 'crown', role: 'fun', voice: 'chirp', cardBg: '#fff8d6',
+      draw(c, t) {
+        c.save();
+        const bob = Math.sin(t * 3.5) * 3;
+        c.translate(0, bob);
+        c.fillStyle = '#ffd32a';
+        c.strokeStyle = '#b37d00';
+        c.lineWidth = 3.5;
+        c.beginPath();
+        c.moveTo(-28, 22);
+        c.lineTo(-32, -16);
+        c.lineTo(-13, 2);
+        c.lineTo(0, -24);
+        c.lineTo(13, 2);
+        c.lineTo(32, -16);
+        c.lineTo(28, 22);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        [['#ff3f34', -17, 10], ['#0fbcf9', 0, 8], ['#05c46b', 17, 10]].forEach(([col, x, y]) => {
+          c.fillStyle = col;
+          c.beginPath();
+          c.arc(x, y, 5.5, 0, Math.PI * 2);
+          c.fill();
+        });
+        c.restore();
+      }
+    },
+    {
+      id: 'spring', role: 'jump', voice: 'chirp', cardBg: '#ffebf0',
+      draw(c, t) {
+        c.save();
+        const stretch = 0.85 + Math.sin(t * 6.5) * 0.18;
+        c.strokeStyle = '#4b6584';
+        c.lineWidth = 6.5;
+        c.lineCap = 'round';
+        c.lineJoin = 'round';
+        c.beginPath();
+        c.moveTo(0, 30);
+        for (let i = 0; i < 5; i++) {
+          const x = i % 2 === 0 ? -18 : 18;
+          const y = 26 - (i + 1) * 8.5 * stretch;
+          c.lineTo(x, y);
+        }
+        c.stroke();
+        const topY = 26 - 5 * 8.5 * stretch;
+        c.fillStyle = '#ff3f34';
+        c.strokeStyle = '#9e1c14';
+        c.lineWidth = 3.5;
+        c.beginPath();
+        c.arc(0, topY - 8, 14, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.restore();
+      }
+    },
+    {
+      id: 'cactus', role: 'fun', voice: 'chirp', cardBg: '#e4fce8',
+      draw(c, t) {
+        c.save();
+        c.fillStyle = '#2ed573';
+        c.strokeStyle = '#147a3e';
+        c.lineWidth = 3.5;
+        roundRectPath(c, -14, -24, 28, 54, 14);
+        c.fill();
+        c.stroke();
+        roundRectPath(c, 10, -8, 20, 13, 6.5);
+        c.fill();
+        c.stroke();
+        roundRectPath(c, 19, -23, 12, 24, 6);
+        c.fill();
+        c.stroke();
+        const bloom = 1 + Math.sin(t * 3) * 0.14;
+        c.save();
+        c.translate(0, -28);
+        c.scale(bloom, bloom);
+        c.fillStyle = '#ff4757';
+        for (let i = 0; i < 5; i++) {
+          const a = (i * Math.PI * 2) / 5;
+          c.beginPath();
+          c.arc(Math.cos(a) * 7, Math.sin(a) * 7, 5.5, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.fillStyle = '#ffd32a';
+        c.beginPath();
+        c.arc(0, 0, 4.5, 0, Math.PI * 2);
+        c.fill();
+        c.restore();
+        c.restore();
+      }
+    },
+    {
+      id: 'horn', role: 'mouth', voice: 'horn', cardBg: '#fff5d6',
+      draw(c, t) {
+        c.save();
+        const puff = 1 + Math.max(0, Math.sin(t * 4.2)) * 0.15;
+        c.scale(puff, puff);
+        c.fillStyle = '#ffd32a';
+        c.strokeStyle = '#a16d00';
+        c.lineWidth = 3.5;
+        c.beginPath();
+        c.moveTo(-26, 20);
+        c.quadraticCurveTo(-4, 6, 16, -26);
+        c.lineTo(32, -4);
+        c.quadraticCurveTo(2, 16, -18, 26);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#ff7f50';
+        c.beginPath();
+        c.ellipse(24, -15, 15, 8, 0.75, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.restore();
+      }
+    },
+    {
+      id: 'frogleg', role: 'jump', voice: 'ribbit', cardBg: '#e5ffe8',
+      draw(c, t) {
+        c.save();
+        const kick = Math.max(0, Math.sin(t * 4.8)) * 0.34;
+        c.rotate(kick);
+        c.fillStyle = '#2ed573';
+        c.strokeStyle = '#12733a';
+        c.lineWidth = 3.5;
+        c.beginPath();
+        c.ellipse(-6, -4, 17, 23, -0.3, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.beginPath();
+        c.moveTo(-7, 14);
+        c.lineTo(-27, 31);
+        c.lineTo(-11, 27);
+        c.lineTo(-4, 36);
+        c.lineTo(5, 27);
+        c.lineTo(19, 31);
+        c.lineTo(5, 14);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.restore();
+      }
+    }
+  ];
+
+  const PART_MAP = {};
+  MUTATION_PARTS.forEach(p => { PART_MAP[p.id] = p; });
+  const BASE_MAP = {};
+  BASE_ITEMS.forEach(b => { BASE_MAP[b.id] = b; });
+
+  // =========================================================
+  // レイアウト座標定数 (欠陥1・2を解消した新レイアウト)
+  // =========================================================
+  // 上部コレクション棚: 細くスリムな1段ディスプレイ棚 (高さ約13.5%: y=8〜116)
+  // かつ最初から先輩の変貌オブジェが見えていて、自分が直した物が1つずつ大きく並んでいく
+  const SHELF_RECT = { x: 168, y: 8, w: 804, h: 110 };
+  const SHELF_MAX_SLOTS = 7;
+
+  // 中央ワークベンチ座標
+  const WORK_CX = 570;
+  const WORK_CY = 486;
+  const OBJ_RADIUS = 114;
+
+  // 左パネル: 直せる物10種 (2列x5段)
+  const LEFT_SLOTS = BASE_ITEMS.map((item, idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    return {
+      item,
+      x: 14 + col * 72,
+      y: 18 + row * 154,
+      w: 66,
+      h: 144
+    };
+  });
+
+  // 右パネル: 幅を広げ(w=290)、18種のパーツが最初から明るくカラフルで大きな絵として見える図鑑ボード
+  const RIGHT_PANEL = { x: 980, y: 8, w: 290, h: 784 };
+  const RIGHT_SLOTS = MUTATION_PARTS.map((part, idx) => {
+    const col = idx % 3;
+    const row = Math.floor(idx / 3);
+    return {
+      part,
+      count: 0,
+      popAnim: 0,
+      x: 992 + col * 91,
+      y: 18 + row * 101,
+      w: 84,
+      h: 93
+    };
+  });
+
+  const GAUGE_BOX = { x: 994, y: 632, w: 58, h: 148 };
+  const JAR_BOX = { x: 1064, y: 632, w: 194, h: 148 };
+
+  // =========================================================
+  // ゲーム状態管理 (蓄積と連鎖 + コレクション2種)
+  // =========================================================
+  const GameState = {
+    totalRepairs: 0,
+    totalMutations: 0,
+    chaosLevel: 0.15, // 最初から変化が気持ちよく起き、直すほど急上昇する
+    gaugePulse: 0,
+
+    // 溜まるもの①: 上部コレクション棚 (直した物が1つずつ大きく溜まる)
+    shelfCollection: [],
+    shelfWriteIndex: 0,
+
+    // 溜まるもの②: 右端の大型パーツ図鑑＆ガラス瓶のパーツ蓄積
+    jarParts: [],
+
+    currentObj: null,
+    draggingPiece: null,
+    activePointerId: null,
+
+    lastInputTime: performance.now(),
+    idleSeconds: 0,
+    nextIdleChorusTime: 30,
+    worldTime: 0,
+    pointerPos: { x: WORK_CX, y: WORK_CY },
+    tutorialDoneTap: false,
+    tutorialDoneDrag: false
+  };
+
+  function updateChaosLevel() {
+    GameState.chaosLevel = Math.min(
+      1.0,
+      0.15 + GameState.totalRepairs * 0.2 + GameState.totalMutations * 0.03
+    );
+  }
+
+  function getShelfSlotCoords(index) {
+    return {
+      x: SHELF_RECT.x + 68 + index * 111,
+      y: SHELF_RECT.y + 62
+    };
+  }
+
+  // =========================================================
+  // エフェクト管理 (パーティクル・変身リング・連鎖稲妻・飛行アイコン)
+  // =========================================================
+  const particles = [];
+  const transformFlashes = [];
+  const chainArcs = [];
+  const flyingIcons = [];
+  const floatingNotes = [];
+
+  function spawnBurst(x, y, count = 16, palette = ['#ffd32a', '#ff9ff3', '#48dbfb', '#ffffff', '#2ed573']) {
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+      const sp = 80 + Math.random() * 230;
+      particles.push({
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 35,
+        r: 5 + Math.random() * 8,
+        color: palette[i % palette.length],
+        life: 0.6 + Math.random() * 0.35,
+        maxLife: 0.95,
+        star: i % 2 === 0
+      });
+    }
+  }
+
+  function spawnTransformFlash(x, y) {
+    // パーツがパッとすり替わる瞬間を強調するスターバースト＆衝撃リング
+    transformFlashes.push({
+      x, y,
+      t: 0,
+      dur: 0.58
+    });
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      const sp = 45 + Math.random() * 55;
+      particles.push({
+        x: x + Math.cos(a) * 10,
+        y: y + Math.sin(a) * 10,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        r: 16 + Math.random() * 8,
+        color: 'rgba(255, 252, 230, 0.92)',
+        life: 0.46,
+        maxLife: 0.46,
+        star: false
+      });
+    }
+  }
+
+  function spawnNote(x, y, color = '#ff6b81') {
+    floatingNotes.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 35,
+      vy: -55 - Math.random() * 30,
+      life: 1.4,
+      maxLife: 1.4,
+      color,
+      double: Math.random() > 0.45
+    });
+  }
+
+  function spawnChainArc(x1, y1, x2, y2) {
+    chainArcs.push({
+      x1, y1, x2, y2,
+      life: 0.52,
+      maxLife: 0.52
+    });
+  }
+
+  function spawnFlyingPartToCollection(startX, startY, partId) {
+    const slot = RIGHT_SLOTS.find(s => s.part.id === partId);
+    if (!slot) return;
+    flyingIcons.push({
+      kind: 'part',
+      partId,
+      sx: startX, sy: startY,
+      tx: slot.x + slot.w * 0.5,
+      ty: slot.y + slot.h * 0.5,
+      t: 0,
+      dur: 0.65,
+      onArrive() {
+        slot.count++;
+        slot.popAnim = 1.0;
+        if (GameState.jarParts.length >= 36) {
+          GameState.jarParts.shift();
+        }
+        const idx = GameState.jarParts.length;
+        const col = idx % 6;
+        const row = Math.floor(idx / 6);
+        GameState.jarParts.push({
+          partId,
+          ox: 24 + col * 29 + (row % 2) * 5,
+          oy: JAR_BOX.h - 22 - row * 20,
+          rot: (Math.random() - 0.5) * 0.7,
+          bounce: 1.0
+        });
+      }
+    });
+  }
+
+  // 直すたびにコレクション棚へ1つずつ大きく飛んで溜まる演出
+  function addCreatureToShelf(obj, fromX, fromY) {
+    const snap = obj.createSnapshot();
+    snap.isPlayerMade = true;
+    snap.arrivePop = 1.0;
+
+    // 最初はサンプルを置き換え、満杯後は順番に最新コレクションとして並ぶ
+    let targetSlot = GameState.shelfCollection.findIndex(s => s && s.isStarterSample);
+    if (targetSlot === -1) {
+      if (GameState.shelfCollection.length < SHELF_MAX_SLOTS) {
+        targetSlot = GameState.shelfCollection.length;
+      } else {
+        targetSlot = GameState.shelfWriteIndex % SHELF_MAX_SLOTS;
+        GameState.shelfWriteIndex++;
+      }
+    }
+    const dest = getShelfSlotCoords(targetSlot);
+
+    flyingIcons.push({
+      kind: 'shelf',
+      snap,
+      sx: fromX, sy: fromY,
+      tx: dest.x, ty: dest.y,
+      t: 0,
+      dur: 0.72,
+      onArrive() {
+        GameState.shelfCollection[targetSlot] = snap;
+        Sound.playShelfArrive();
+        spawnBurst(dest.x, dest.y, 16, ['#ffd32a', '#ff9ff3', '#48dbfb', '#ffffff']);
+      }
+    });
+  }
+
+  // =========================================================
+  // 破片分割＆急速変貌オブジェクトクラス (1つにつき6片 = 5片以上)
+  // =========================================================
+  const PIECE_COUNT = 6;
+
+  // 短い遊びでもすぐ変貌段階が届くスピード設計:
+  // 初期状態 = 第1段階 (普通の食器・道具)
+  // 1回目の修理完了 = 第2段階 (少し変な直り物: 2〜3箇所がバナナやタイヤ等にすり替わる)
+  // 2回目の修理完了 = 第3段階 (半分生き物のオブジェ: 目や口・耳が生えて呼吸しキョロキョロ鳴く)
+  // 3回目以降の修理完了 = 第4段階 (羽が生えて鳴いて動く謎の生き物！)
+
+  class RepairableObject {
+    constructor(baseId) {
+      this.baseId = baseId;
+      this.repairCount = 0;
+      this.stage = 1;
+      this.state = 'INTACT';
+      this.centerOffset = {
+        x: (Math.random() - 0.5) * 12,
+        y: (Math.random() - 0.5) * 12
+      };
+      this.extraTopPartId = null;
+      this.completeAnim = 0;
+      this.voiceCooldown = 2.2 + Math.random() * 2.0;
+      this.idleNudge = 0;
+
+      // 6本の割れ目境界線
+      this.cracks = [];
+      for (let i = 0; i < PIECE_COUNT; i++) {
+        const baseA = i * (Math.PI / 3) - Math.PI * 0.5;
+        const j1 = (Math.random() - 0.5) * 0.22;
+        const j2 = (Math.random() - 0.5) * 0.2;
+        const j3 = (Math.random() - 0.5) * 0.12;
+        this.cracks.push([
+          { x: this.centerOffset.x, y: this.centerOffset.y },
+          { x: Math.cos(baseA + j1) * 44, y: Math.sin(baseA + j1) * 44 },
+          { x: Math.cos(baseA - j2) * 84, y: Math.sin(baseA - j2) * 84 },
+          { x: Math.cos(baseA + j3) * 175, y: Math.sin(baseA + j3) * 175 }
+        ]);
+      }
+
+      // 6つの破片ピース生成
+      this.pieces = [];
+      for (let i = 0; i < PIECE_COUNT; i++) {
+        const c1 = this.cracks[i];
+        const c2 = this.cracks[(i + 1) % PIECE_COUNT];
+        const midA = (i + 0.5) * (Math.PI / 3) - Math.PI * 0.5;
+        const poly = [
+          c1[0], c1[1], c1[2], c1[3],
+          { x: Math.cos(midA) * 185, y: Math.sin(midA) * 185 },
+          c2[3], c2[2], c2[1]
+        ];
+        const cx = Math.cos(midA) * 64;
+        const cy = Math.sin(midA) * 64;
+        this.pieces.push({
+          index: i,
+          midAngle: midA,
+          poly,
+          centroidX: cx,
+          centroidY: cy,
+          attached: true,
+          snapping: false, // 磁石吸着アニメーション中フラグ
+          x: WORK_CX + cx,
+          y: WORK_CY + cy,
+          homeX: WORK_CX + cx,
+          homeY: WORK_CY + cy,
+          rot: 0,
+          mutatedPartId: null,
+          prevPartId: null,
+          subPartId: null,
+          partScale: 1.05,
+          chainBoost: false,
+          guaranteedMutate: false,
+          forcedRole: null,
+          transformTimer: 0, // 0 -> 1 で元の破片から別パーツへパッと変身する演出
+          snapAnim: 0
+        });
+      }
+    }
+
+    shatter() {
+      if (this.state === 'BROKEN') return;
+      this.state = 'BROKEN';
+      GameState.tutorialDoneTap = true;
+      Sound.playShatter(this.stage);
+      spawnBurst(WORK_CX, WORK_CY, 18, ['#ffeaa7', '#ffffff', '#74b9ff', '#ff9ff3']);
+
+      const nextRepair = this.repairCount + 1;
+      this.pieces.forEach(p => {
+        p.guaranteedMutate = false;
+        p.forcedRole = null;
+        p.chainBoost = false;
+        p.snapping = false;
+      });
+
+      // 短い遊びで確実に段階変貌が見えるよう、各修理回で目玉パーツや羽パーツの出現を保証
+      const unmutated = this.pieces.filter(p => !p.mutatedPartId);
+      const pool = unmutated.length >= 2 ? [...unmutated] : [...this.pieces];
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+
+      if (nextRepair === 1) {
+        // 1回目の修理 -> 少し変な直り物 (確実に2〜3個がバナナ・タイヤ・ネコ耳等にすり替わる)
+        pool[0].guaranteedMutate = true;
+        pool[1].guaranteedMutate = true;
+      } else if (nextRepair === 2) {
+        // 2回目の修理 -> 半分生き物 (目玉やクチバシ・耳など生き物パーツが必ず加わる)
+        pool[0].guaranteedMutate = true;
+        pool[0].forcedRole = 'eye';
+        pool[1].guaranteedMutate = true;
+        pool[1].forcedRole = 'creature';
+        if (pool[2]) pool[2].guaranteedMutate = true;
+      } else {
+        // 3回目以降の修理 -> 羽が生えて鳴いて動く謎の生き物！(左右の羽やプロペラが必ず生える)
+        const leftWingPiece = this.pieces[4]; // 左上〜左横ピース
+        const rightWingPiece = this.pieces[1]; // 右上〜右横ピース
+        leftWingPiece.guaranteedMutate = true;
+        leftWingPiece.forcedRole = 'fly';
+        rightWingPiece.guaranteedMutate = true;
+        rightWingPiece.forcedRole = 'fly';
+        pool[0].guaranteedMutate = true;
+      }
+
+      // 作業台の見やすい左右定位置に整列して配置 (散らからない)
+      const scatterSpots = [
+        { x: 268, y: 348 },
+        { x: 872, y: 348 },
+        { x: 892, y: 492 },
+        { x: 862, y: 632 },
+        { x: 278, y: 632 },
+        { x: 248, y: 492 }
+      ];
+      this.pieces.forEach((p, idx) => {
+        p.attached = false;
+        const sp = scatterSpots[idx];
+        p.homeX = sp.x;
+        p.homeY = sp.y;
+        p.x = sp.x;
+        p.y = sp.y;
+        p.rot = (idx % 2 === 0 ? -0.16 : 0.16);
+      });
+    }
+
+    // 近づけた破片がスッと吸い寄せられてくっつく開始処理
+    startMagnetSnap(piece) {
+      if (piece.attached || piece.snapping) return;
+      piece.snapping = true;
+      Sound.playMagnetPull();
+    }
+
+    // 破片が定位置にピタッと到着した瞬間の処理
+    completePieceSnap(piece) {
+      piece.snapping = false;
+      piece.attached = true;
+      piece.x = WORK_CX + piece.centroidX;
+      piece.y = WORK_CY + piece.centroidY;
+      piece.rot = 0;
+      piece.snapAnim = 1.0;
+      GameState.tutorialDoneDrag = true;
+      Sound.playSnap(piece.index);
+      spawnBurst(piece.x, piece.y, 10, ['#ffd700', '#fff59d', '#ffffff']);
+
+      // すり替わり抽選 (蓄積＋連鎖ブースト)
+      const baseProb = 0.42 + GameState.chaosLevel * 0.48;
+      const boostProb = piece.chainBoost ? 0.5 : 0;
+      const shouldMutate = piece.guaranteedMutate || Math.random() < (baseProb + boostProb);
+      piece.chainBoost = false;
+
+      if (shouldMutate) {
+        this.triggerPieceTransform(piece, 0);
+        this.propagateChain(piece.index, 1);
+      }
+
+      // 全6ピースが揃ったら修理完了チェック
+      if (this.pieces.every(p => p.attached)) {
+        this.finishRepair();
+      }
+    }
+
+    pickMutationPart(piece, chainDepth = 0) {
+      let pool = MUTATION_PARTS.filter(p => p.id !== piece.mutatedPartId);
+      if (piece.forcedRole === 'fly') {
+        const flyPool = pool.filter(p => p.id === 'wing' || p.id === 'propeller');
+        if (flyPool.length > 0) return flyPool[Math.floor(Math.random() * flyPool.length)];
+      } else if (piece.forcedRole === 'eye') {
+        const eyePart = pool.find(p => p.id === 'eyeball');
+        if (eyePart) return eyePart;
+      } else if (piece.forcedRole === 'creature') {
+        const crPool = pool.filter(p => ['catear', 'beak', 'horn', 'frogleg', 'tentacle'].includes(p.id));
+        if (crPool.length > 0) return crPool[Math.floor(Math.random() * crPool.length)];
+      }
+
+      if (this.repairCount === 0 && chainDepth === 0) {
+        // 最初はバナナ・タイヤ・ネコ耳・キノコ・アイス等の分かりやすい驚きパーツを優先
+        const iconic = pool.filter(p => ['banana', 'tire', 'catear', 'icecream', 'mushroom', 'claw', 'spring'].includes(p.id));
+        if (iconic.length > 0 && Math.random() < 0.8) pool = iconic;
+      } else if (this.repairCount >= 1) {
+        const lively = pool.filter(p => ['wing', 'eyeball', 'beak', 'catear', 'propeller', 'tentacle', 'frogleg', 'horn'].includes(p.id));
+        if (lively.length > 0 && Math.random() < 0.72) pool = lively;
+      }
+      return pool[Math.floor(Math.random() * pool.length)];
+    }
+
+    // くっついた瞬間に「元の破片 → 光って膨らむ → パッと別パーツにすり替わる」明快な2段階演出
+    triggerPieceTransform(piece, chainDepth = 0) {
+      const chosen = this.pickMutationPart(piece, chainDepth);
+      if (piece.mutatedPartId && (GameState.chaosLevel > 0.3 || this.repairCount >= 2)) {
+        piece.subPartId = piece.mutatedPartId;
+      }
+      piece.prevPartId = piece.mutatedPartId;
+      piece.mutatedPartId = chosen.id;
+      piece.partScale = 1.05 + GameState.chaosLevel * 0.28 + Math.min(0.18, this.repairCount * 0.05);
+      piece.transformTimer = 0.001; // アニメ開始 (0 -> 1.0)
+
+      GameState.totalMutations++;
+      GameState.gaugePulse = 1.0;
+      updateChaosLevel();
+
+      const px = WORK_CX + Math.cos(piece.midAngle) * 84;
+      const py = WORK_CY + Math.sin(piece.midAngle) * 84;
+
+      // 0.14秒タメてから「パッ！」と煙＆星リングが弾けて変身が見えるようにする
+      setTimeout(() => {
+        if (GameState.currentObj !== this) return;
+        spawnTransformFlash(px, py);
+        spawnBurst(px, py, 16, ['#ffd32a', '#ff6b81', '#48dbfb', '#2ed573', '#ff9ff3']);
+        Sound.playTransformPop(chainDepth);
+        spawnFlyingPartToCollection(px, py, chosen.id);
+      }, 130);
+    }
+
+    // 【連鎖システム】隣のピースへ電撃が走り、連鎖変身または連鎖チャージを起こす
+    propagateChain(sourceIdx, depth) {
+      const maxChainDepth = 1 + Math.floor(GameState.chaosLevel * 2.2);
+      if (depth > maxChainDepth) return;
+
+      const neighbors = [
+        (sourceIdx + PIECE_COUNT - 1) % PIECE_COUNT,
+        (sourceIdx + 1) % PIECE_COUNT
+      ];
+      const srcPiece = this.pieces[sourceIdx];
+      const sx = WORK_CX + srcPiece.centroidX;
+      const sy = WORK_CY + srcPiece.centroidY;
+
+      neighbors.forEach(nIdx => {
+        const nb = this.pieces[nIdx];
+        const nx = WORK_CX + nb.centroidX;
+        const ny = WORK_CY + nb.centroidY;
+
+        if (!nb.attached) {
+          if (!nb.chainBoost) {
+            nb.chainBoost = true;
+            spawnChainArc(sx, sy, nx, ny);
+            Sound.playChainZap(depth);
+          }
+        } else {
+          const chainProb = 0.36 + GameState.chaosLevel * 0.45;
+          if (Math.random() < chainProb) {
+            spawnChainArc(sx, sy, nx, ny);
+            Sound.playChainZap(depth);
+            setTimeout(() => {
+              if (GameState.currentObj === this && nb.attached) {
+                this.triggerPieceTransform(nb, depth);
+                this.propagateChain(nIdx, depth + 1);
+              }
+            }, 240 * depth);
+          }
+        }
+      });
+    }
+
+    finishRepair() {
+      this.state = 'INTACT';
+      this.repairCount++;
+      // 短い遊びで確実に届く4段階進行:
+      // 0回=段階1(普通) -> 1回=段階2(少し変) -> 2回=段階3(半分生き物) -> 3回以上=段階4(羽が生えて鳴いて動く謎の生き物)
+      this.stage = Math.min(4, this.repairCount + 1);
+      this.completeAnim = 1.0;
+
+      // 第4段階では背中の羽や頭上の王冠・プロペラ等を確実に纏って羽ばたく
+      if (this.stage >= 4) {
+        if (!this.hasRole('fly')) {
+          this.pieces[1].mutatedPartId = 'wing';
+          this.pieces[1].transformTimer = 1.0;
+          this.pieces[4].mutatedPartId = 'wing';
+          this.pieces[4].transformTimer = 1.0;
+        }
+        const topPool = ['crown', 'propeller', 'horn', 'catear', 'mushroom'];
+        this.extraTopPartId = topPool[Math.floor(Math.random() * topPool.length)];
+      }
+
+      GameState.totalRepairs++;
+      GameState.gaugePulse = 1.0;
+      updateChaosLevel();
+
+      Sound.playComplete(this.stage);
+      spawnBurst(WORK_CX, WORK_CY, 28, ['#ffd32a', '#ff6b81', '#48dbfb', '#2ed573', '#ff9ff3']);
+
+      if (this.stage >= 3) {
+        setTimeout(() => {
+          if (GameState.currentObj === this) this.sing(false);
+        }, 340);
+      }
+
+      // 直すたびに毎回コレクション棚に1つずつ大きく溜まっていく！
+      setTimeout(() => {
+        if (GameState.currentObj === this) {
+          addCreatureToShelf(this, WORK_CX, WORK_CY);
+        }
+      }, 420);
+    }
+
+    getDominantVoice() {
+      for (const p of this.pieces) {
+        if (p.mutatedPartId) {
+          const v = PART_MAP[p.mutatedPartId].voice;
+          if (v !== 'chirp') return v;
+        }
+      }
+      return 'chirp';
+    }
+
+    hasRole(role) {
+      return this.pieces.some(p => p.mutatedPartId && PART_MAP[p.mutatedPartId].role === role)
+        || (this.extraTopPartId && PART_MAP[this.extraTopPartId].role === role);
+    }
+
+    sing(quiet = false) {
+      Sound.playCreatureVoice(this.getDominantVoice(), quiet);
+      const count = this.stage >= 4 ? 2 : 1;
+      for (let i = 0; i < count; i++) {
+        spawnNote(
+          WORK_CX + (Math.random() - 0.5) * 90,
+          WORK_CY - 88 - i * 18,
+          i === 0 ? '#ff6b81' : '#48dbfb'
+        );
+      }
+    }
+
+    createSnapshot() {
+      return {
+        baseId: this.baseId,
+        stage: this.stage,
+        repairCount: this.repairCount,
+        centerOffset: { ...this.centerOffset },
+        extraTopPartId: this.extraTopPartId,
+        phase: Math.random() * 10,
+        jumpPulse: 0,
+        arrivePop: 0,
+        isStarterSample: false,
+        voiceStyle: this.getDominantVoice(),
+        canFly: this.hasRole('fly') || this.stage >= 4,
+        pieces: this.pieces.map(p => ({
+          midAngle: p.midAngle,
+          poly: p.poly,
+          mutatedPartId: p.mutatedPartId,
+          subPartId: p.subPartId,
+          partScale: p.partScale
+        }))
+      };
+    }
+
+    update(dt, t) {
+      if (this.completeAnim > 0) this.completeAnim = Math.max(0, this.completeAnim - dt * 1.5);
+      if (this.idleNudge > 0) this.idleNudge = Math.max(0, this.idleNudge - dt * 2.2);
+
+      this.pieces.forEach(p => {
+        if (p.snapAnim > 0) p.snapAnim = Math.max(0, p.snapAnim - dt * 2.8);
+
+        // すり替わり変身アニメーション進行 (0.001 -> 1.0)
+        if (p.transformTimer > 0 && p.transformTimer < 1.0) {
+          p.transformTimer = Math.min(1.0, p.transformTimer + dt * 1.85);
+        }
+
+        // ドラッグしていない未装着ピースの自動整理＆磁石吸着移動
+        if (!p.attached && p !== GameState.draggingPiece) {
+          if (p.snapping) {
+            const tx = WORK_CX + p.centroidX;
+            const ty = WORK_CY + p.centroidY;
+            p.x += (tx - p.x) * Math.min(1, dt * 18);
+            p.y += (ty - p.y) * Math.min(1, dt * 18);
+            p.rot *= Math.pow(0.05, dt);
+            if (Math.hypot(tx - p.x, ty - p.y) < 6) {
+              this.completePieceSnap(p);
+            }
+          } else {
+            // 散らかったままにならないよう定位置へ滑らかに整列復帰
+            p.x += (p.homeX - p.x) * Math.min(1, dt * 11);
+            p.y += (p.homeY - p.y) * Math.min(1, dt * 11);
+          }
+        }
+      });
+
+      if (this.state === 'INTACT' && this.stage >= 3) {
+        this.voiceCooldown -= dt;
+        if (this.voiceCooldown <= 0) {
+          this.sing(true);
+          this.voiceCooldown = (this.stage >= 4 ? 3.8 : 6.8) + Math.random() * 3.5;
+        }
+      }
+    }
+
+    // 単一ピース描画 (くっつく瞬間の「元ピース→白金フラッシュ→パッと新パーツ出現」を明快に描画)
+    drawSinglePiece(c, p, t, lookAngle) {
+      const base = BASE_MAP[this.baseId];
+      const isTransforming = p.transformTimer > 0 && p.transformTimer < 1.0;
+      const beforePop = isTransforming && p.transformTimer < 0.25; // 最初の0.14秒はまだ元の破片が光って膨らむ
+
+      // 1. 元の物のクリップされた破片
+      c.save();
+      c.beginPath();
+      p.poly.forEach((pt, idx) => {
+        if (idx === 0) c.moveTo(pt.x, pt.y);
+        else c.lineTo(pt.x, pt.y);
+      });
+      c.closePath();
+      c.clip();
+
+      if (p.mutatedPartId && !beforePop) {
+        c.save();
+        const shrink = this.stage >= 4 ? 0.66 : 0.8;
+        c.scale(shrink, shrink);
+        base.draw(c);
+        c.restore();
+      } else {
+        base.draw(c);
+      }
+
+      // 変身直前の光る予兆フラッシュ
+      if (beforePop) {
+        const glowAlpha = (p.transformTimer / 0.25) * 0.85;
+        c.fillStyle = `rgba(255, 250, 180, ${glowAlpha})`;
+        c.fillRect(-190, -190, 380, 380);
+      }
+      c.restore();
+
+      // 金継ぎライン
+      if (!p.attached || this.repairCount > 0 || p.mutatedPartId) {
+        c.save();
+        c.strokeStyle = p.attached ? '#ffd700' : 'rgba(110, 70, 30, 0.55)';
+        c.lineWidth = p.attached ? 4.5 : 3;
+        c.lineJoin = 'round';
+        c.beginPath();
+        c.moveTo(p.poly[0].x, p.poly[0].y);
+        c.lineTo(p.poly[1].x, p.poly[1].y);
+        c.lineTo(p.poly[2].x, p.poly[2].y);
+        c.stroke();
+        if (p.attached) {
+          c.fillStyle = '#fff3a1';
+          c.beginPath();
+          c.arc(p.poly[1].x, p.poly[1].y, 4.5, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.restore();
+      }
+
+      // 2. 副パーツ (再変貌合体)
+      if (p.subPartId && !beforePop) {
+        const sub = PART_MAP[p.subPartId];
+        const sx = Math.cos(p.midAngle - 0.34) * 68;
+        const sy = Math.sin(p.midAngle - 0.34) * 68;
+        c.save();
+        c.translate(sx, sy);
+        c.rotate(p.midAngle + Math.PI * 0.5 - 0.4);
+        c.scale(0.64, 0.64);
+        sub.draw(c, t + p.index, lookAngle);
+        c.restore();
+      }
+
+      // 3. メインのすり替わりパーツ (パッと大きく弾けて現れるバウンス演出)
+      const displayPartId = beforePop ? p.prevPartId : p.mutatedPartId;
+      if (displayPartId) {
+        const part = PART_MAP[displayPartId];
+        const dist = 78;
+        const px = Math.cos(p.midAngle) * dist;
+        const py = Math.sin(p.midAngle) * dist;
+
+        let popScale = 1.0;
+        if (isTransforming && !beforePop) {
+          // 0.25 -> 1.0 の間に 0.2 -> 1.55 -> 1.0 の華やかなオーバーシュート弾성
+          const u = (p.transformTimer - 0.25) / 0.75;
+          popScale = 1.0 + Math.sin(u * Math.PI) * 0.58 * (1 - u * 0.4);
+        }
+
+        c.save();
+        c.translate(px, py);
+
+        // すり替わった瞬間を際立たせる後光オーラ
+        if (isTransforming && !beforePop) {
+          const haloAlpha = (1 - p.transformTimer) * 0.75;
+          c.fillStyle = `rgba(255, 235, 110, ${haloAlpha})`;
+          c.beginPath();
+          c.arc(0, 0, 44 * popScale, 0, Math.PI * 2);
+          c.fill();
+        }
+
+        // 金継ぎリング台座
+        c.fillStyle = '#ffd32a';
+        c.strokeStyle = '#b8860b';
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.arc(0, 0, 12, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+
+        let rot = p.midAngle + Math.PI * 0.5;
+        if (part.id === 'eyeball' || part.id === 'icecream' || part.id === 'crown') {
+          rot *= 0.25;
+        } else if (part.id === 'beak') {
+          rot = Math.cos(p.midAngle) >= 0 ? 0 : Math.PI;
+          if (rot === Math.PI) c.scale(1, -1);
+        }
+        c.rotate(rot);
+        const sc = p.partScale * popScale;
+        c.scale(sc, sc);
+        part.draw(c, t + p.index * 0.7, lookAngle - rot);
+        c.restore();
+      }
+    }
+
+    draw(c, t) {
+      const lookAngle = Math.atan2(
+        GameState.pointerPos.y - WORK_CY,
+        GameState.pointerPos.x - WORK_CX
+      );
+
+      if (this.state === 'BROKEN') {
+        // === 割れている時: 破片の正しい置き場所を「光る輪＋点線ピース枠＋誘導点線」で明示 ===
+        c.save();
+        c.translate(WORK_CX, WORK_CY);
+
+        // 全体の外周点線ガイド円
+        c.fillStyle = 'rgba(45, 28, 14, 0.24)';
+        c.strokeStyle = 'rgba(255, 245, 190, 0.65)';
+        c.lineWidth = 3.5;
+        c.setLineDash([10, 8]);
+        c.beginPath();
+        c.arc(0, 0, OBJ_RADIUS * 0.94, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.setLineDash([]);
+
+        // 未装着ピースそれぞれの正しい置き場所ガイド (点線区画 ＋ 光る輪)
+        this.pieces.forEach(p => {
+          if (!p.attached) {
+            const isTarget = GameState.draggingPiece === p;
+            // ピース形状の点線ガイド
+            c.save();
+            c.beginPath();
+            c.moveTo(p.poly[0].x, p.poly[0].y);
+            c.lineTo(p.poly[1].x, p.poly[1].y);
+            c.lineTo(p.poly[2].x, p.poly[2].y);
+            c.arc(0, 0, OBJ_RADIUS * 0.94, p.midAngle - Math.PI / 6, p.midAngle + Math.PI / 6);
+            c.closePath();
+            if (isTarget) {
+              c.fillStyle = 'rgba(255, 238, 120, 0.34)';
+              c.fill();
+            }
+            c.strokeStyle = isTarget ? '#fff200' : 'rgba(255, 245, 200, 0.45)';
+            c.lineWidth = isTarget ? 4 : 2;
+            c.setLineDash([7, 6]);
+            c.stroke();
+            c.restore();
+
+            // 置き場所の中心で脈動する「光る輪」
+            const ringPulse = 1 + Math.sin(t * (isTarget ? 8 : 4) + p.index) * (isTarget ? 0.22 : 0.12);
+            const ringR = (isTarget ? 28 : 19) * ringPulse;
+            c.save();
+            c.translate(p.centroidX, p.centroidY);
+
+            // 外側のふんわり光彩
+            const rg = c.createRadialGradient(0, 0, 3, 0, 0, ringR * 1.45);
+            if (p.chainBoost) {
+              rg.addColorStop(0, 'rgba(255, 140, 245, 0.85)');
+              rg.addColorStop(1, 'rgba(255, 140, 245, 0)');
+            } else if (isTarget) {
+              rg.addColorStop(0, 'rgba(255, 245, 120, 0.95)');
+              rg.addColorStop(1, 'rgba(255, 215, 0, 0)');
+            } else {
+              rg.addColorStop(0, 'rgba(255, 245, 180, 0.65)');
+              rg.addColorStop(1, 'rgba(255, 245, 180, 0)');
+            }
+            c.fillStyle = rg;
+            c.beginPath();
+            c.arc(0, 0, ringR * 1.45, 0, Math.PI * 2);
+            c.fill();
+
+            // くっきり光る輪本体
+            c.strokeStyle = p.chainBoost ? '#ff9ff3' : (isTarget ? '#fff799' : '#ffeaa7');
+            c.lineWidth = isTarget ? 4.5 : 3;
+            c.beginPath();
+            c.arc(0, 0, ringR, 0, Math.PI * 2);
+            c.stroke();
+
+            // 中心の光点
+            c.fillStyle = '#ffffff';
+            c.beginPath();
+            c.arc(0, 0, isTarget ? 6 : 4, 0, Math.PI * 2);
+            c.fill();
+            c.restore();
+          }
+        });
+
+        // すでに嵌まったピースを描画
+        this.pieces.forEach(p => {
+          if (p.attached) {
+            c.save();
+            const s = 1 + Math.sin(p.snapAnim * Math.PI) * 0.12;
+            c.scale(s, s);
+            this.drawSinglePiece(c, p, t, lookAngle);
+            c.restore();
+          }
+        });
+        c.restore();
+
+        // ドラッグ中のピースから正しい置き場所(光る輪)へ伸びる動く点線ガイドライン！
+        if (GameState.draggingPiece && !GameState.draggingPiece.attached) {
+          const dp = GameState.draggingPiece;
+          const tx = WORK_CX + dp.centroidX;
+          const ty = WORK_CY + dp.centroidY;
+          c.save();
+          c.strokeStyle = '#fff200';
+          c.lineWidth = 5;
+          c.lineCap = 'round';
+          c.setLineDash([12, 10]);
+          c.lineDashOffset = -t * 65;
+          c.beginPath();
+          c.moveTo(dp.x, dp.y);
+          c.lineTo(tx, ty);
+          c.stroke();
+          c.restore();
+        }
+
+        // 未装着ピースを描画 (ドラッグ中が最前面)
+        const ordered = [...this.pieces.filter(p => !p.attached)].sort((a, b) =>
+          (a === GameState.draggingPiece ? 1 : 0) - (b === GameState.draggingPiece ? 1 : 0)
+        );
+        ordered.forEach(p => {
+          const isDrag = p === GameState.draggingPiece;
+          c.save();
+          c.translate(p.x, p.y - (isDrag ? 12 : 0));
+          c.rotate(isDrag ? 0 : p.rot);
+          const sc = isDrag ? 1.12 : 1.0;
+          c.scale(sc, sc);
+          c.fillStyle = 'rgba(30, 15, 5, 0.25)';
+          c.beginPath();
+          c.arc(4, isDrag ? 20 : 10, 42, 0, Math.PI * 2);
+          c.fill();
+          c.translate(-p.centroidX, -p.centroidY);
+          this.drawSinglePiece(c, p, t, lookAngle);
+          c.restore();
+        });
+        return;
+      }
+
+      // === INTACT (合体完了状態: 4つの変貌段階に応じた生き物モーション) ===
+      const speedMult = 1 + GameState.chaosLevel * 0.5;
+      const tt = t * speedMult;
+      let offX = 0;
+      let offY = 0;
+      let rot = 0;
+      let sx = 1;
+      let sy = 1;
+
+      if (this.idleNudge > 0) {
+        rot += Math.sin(this.idleNudge * Math.PI * 4) * 0.11;
+        offY -= Math.sin(this.idleNudge * Math.PI) * 16;
+      }
+
+      if (this.stage === 2) {
+        // 第2段階: 少し変な直り物 (ひょこひょこ揺れる)
+        rot += Math.sin(tt * 2.8) * 0.05;
+        offY = -Math.abs(Math.sin(tt * 2.8)) * 5;
+      } else if (this.stage === 3) {
+        // 第3段階: 半分生き物のオブジェ (生き物らしく呼吸しキョロキョロ弾む)
+        const br = Math.sin(tt * 3.4) * 0.065;
+        sx = 1 + br;
+        sy = 1 - br;
+        rot += Math.sin(tt * 2.1) * 0.08;
+        offY = -Math.abs(Math.sin(tt * 2.1)) * 12;
+      } else if (this.stage >= 4) {
+        // 第4段階: 羽が生えて鳴いて動く謎の生き物 (元気に羽ばたき宙に浮いて踊る)
+        offY = -26 + Math.sin(tt * 4.2) * 18;
+        offX = Math.cos(tt * 2.2) * 22;
+        rot += Math.sin(tt * 2.8) * 0.12;
+        const br = Math.sin(tt * 5.0) * 0.045;
+        sx = 1 + br;
+        sy = 1 - br;
+      }
+
+      if (this.completeAnim > 0) {
+        const pop = Math.sin(this.completeAnim * Math.PI) * 0.22;
+        sx += pop;
+        sy += pop;
+      }
+
+      // 接地影
+      c.fillStyle = 'rgba(40, 20, 8, 0.26)';
+      c.beginPath();
+      c.ellipse(WORK_CX + offX, WORK_CY + 100, Math.max(38, 88 + offY * 0.5), 18, 0, 0, Math.PI * 2);
+      c.fill();
+
+      c.save();
+      c.translate(WORK_CX + offX, WORK_CY + offY);
+      c.rotate(rot);
+      c.scale(sx, sy);
+
+      // 第4段階の大きな背中ペアウィング (どのパーツ構成でも一目で「羽が生えて飛ぶ生き物」に見える)
+      if (this.stage >= 4) {
+        [-1, 1].forEach(dir => {
+          c.save();
+          c.translate(dir * 78, -24);
+          c.scale(dir * 1.25, 1.25);
+          PART_MAP.wing.draw(c, tt * 1.2);
+          c.restore();
+        });
+      }
+
+      // 頭上エクストラパーツ
+      if (this.extraTopPartId) {
+        c.save();
+        c.translate(0, -110);
+        c.scale(1.08, 1.08);
+        PART_MAP[this.extraTopPartId].draw(c, tt, lookAngle);
+        c.restore();
+      }
+
+      // 6ピース合体描画
+      this.pieces.forEach(p => {
+        this.drawSinglePiece(c, p, tt, lookAngle);
+      });
+
+      // 第3〜4段階は生き物の表情が宿る
+      if (this.stage >= 3) {
+        drawCreatureFace(c, tt, lookAngle, this.stage >= 4);
+      }
+
+      c.restore();
+    }
+  }
+
+  function drawCreatureFace(c, t, lookAngle, fullCreature) {
+    const blink = Math.sin(t * 2.1) > 0.95;
+    const lx = Math.cos(lookAngle) * 3.8;
+    const ly = Math.sin(lookAngle) * 3.8;
+    c.fillStyle = 'rgba(255, 107, 129, 0.6)';
+    c.beginPath();
+    c.ellipse(-29, 13, 11, 6.5, 0, 0, Math.PI * 2);
+    c.ellipse(29, 13, 11, 6.5, 0, 0, Math.PI * 2);
+    c.fill();
+    [-19, 19].forEach(ex => {
+      c.fillStyle = '#ffffff';
+      c.strokeStyle = '#2d3436';
+      c.lineWidth = 3.2;
+      c.beginPath();
+      c.arc(ex, -4, 13, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      if (blink) {
+        c.beginPath();
+        c.moveTo(ex - 9, -4);
+        c.lineTo(ex + 9, -4);
+        c.stroke();
+      } else {
+        c.fillStyle = '#1e272e';
+        c.beginPath();
+        c.arc(ex + lx, -4 + ly, 6.5, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#ffffff';
+        c.beginPath();
+        c.arc(ex + lx - 2, -6 + ly, 2.6, 0, Math.PI * 2);
+        c.fill();
+      }
+    });
+    const mouthOpen = fullCreature ? Math.max(0, Math.sin(t * 3.6)) : 0.2;
+    c.fillStyle = '#ff6b81';
+    c.strokeStyle = '#2d3436';
+    c.lineWidth = 2.8;
+    c.beginPath();
+    c.arc(0, 10, 8 + mouthOpen * 4.5, 0, Math.PI);
+    c.closePath();
+    c.fill();
+    c.stroke();
+  }
+
+  // 上部コレクション棚に大きく並ぶ変貌オブジェ描画
+  function drawSnapshotCreature(c, snap, x, y, scale, t) {
+    const tt = t + snap.phase;
+    let oy = 0;
+    let rot = Math.sin(tt * 2.2) * 0.08;
+    if (snap.canFly) {
+      oy = -5 + Math.sin(tt * 4.2) * 5;
+    } else if (snap.stage >= 2) {
+      oy = -Math.abs(Math.sin(tt * 2.8)) * 5;
+    }
+    if (snap.jumpPulse > 0) {
+      oy -= Math.sin(snap.jumpPulse * Math.PI) * 20;
+    }
+    const pop = 1 + Math.sin((snap.arrivePop || 0) * Math.PI) * 0.35;
+
+    c.save();
+    c.translate(x, y + oy);
+    c.rotate(rot);
+    c.scale(scale * pop, scale * pop);
+
+    if (snap.stage >= 4) {
+      [-1, 1].forEach(dir => {
+        c.save();
+        c.translate(dir * 78, -24);
+        c.scale(dir * 1.2, 1.2);
+        PART_MAP.wing.draw(c, tt * 1.2);
+        c.restore();
+      });
+    }
+
+    if (snap.extraTopPartId) {
+      c.save();
+      c.translate(0, -108);
+      PART_MAP[snap.extraTopPartId].draw(c, tt, 0);
+      c.restore();
+    }
+
+    const base = BASE_MAP[snap.baseId];
+    snap.pieces.forEach((p, idx) => {
+      c.save();
+      c.beginPath();
+      p.poly.forEach((pt, i) => (i === 0 ? c.moveTo(pt.x, pt.y) : c.lineTo(pt.x, pt.y)));
+      c.closePath();
+      c.clip();
+      base.draw(c);
+      c.restore();
+
+      c.strokeStyle = '#ffd700';
+      c.lineWidth = 4.5;
+      c.beginPath();
+      c.moveTo(p.poly[0].x, p.poly[0].y);
+      c.lineTo(p.poly[1].x, p.poly[1].y);
+      c.lineTo(p.poly[2].x, p.poly[2].y);
+      c.stroke();
+
+      if (p.subPartId) {
+        c.save();
+        c.translate(Math.cos(p.midAngle - 0.3) * 66, Math.sin(p.midAngle - 0.3) * 66);
+        c.rotate(p.midAngle + Math.PI * 0.5);
+        c.scale(0.62, 0.62);
+        PART_MAP[p.subPartId].draw(c, tt + idx, 0);
+        c.restore();
+      }
+      if (p.mutatedPartId) {
+        const part = PART_MAP[p.mutatedPartId];
+        c.save();
+        c.translate(Math.cos(p.midAngle) * 78, Math.sin(p.midAngle) * 78);
+        let r = p.midAngle + Math.PI * 0.5;
+        if (part.id === 'eyeball' || part.id === 'crown' || part.id === 'icecream') r *= 0.25;
+        c.rotate(r);
+        c.scale(p.partScale, p.partScale);
+        part.draw(c, tt + idx * 0.6, 0);
+        c.restore();
+      }
+    });
+
+    if (snap.stage >= 3) {
+      drawCreatureFace(c, tt, 0, snap.stage >= 4);
+    }
+    c.restore();
+  }
+
+  // 初期状態から棚が空っぽにならないよう、工房の先輩へんてこ作品を3体飾っておく
+  function createStarterShelfSamples() {
+    const configs = [
+      { baseId: 'teapot', stage: 2, muts: { 1: 'banana', 4: 'tire' }, top: null },
+      { baseId: 'clock', stage: 3, muts: { 0: 'catear', 2: 'eyeball', 5: 'spring' }, top: null },
+      { baseId: 'cup', stage: 4, muts: { 1: 'wing', 2: 'beak', 4: 'wing', 5: 'frogleg' }, top: 'crown' }
+    ];
+    configs.forEach(cfg => {
+      const temp = new RepairableObject(cfg.baseId);
+      temp.stage = cfg.stage;
+      temp.repairCount = cfg.stage - 1;
+      temp.extraTopPartId = cfg.top;
+      Object.keys(cfg.muts).forEach(k => {
+        temp.pieces[Number(k)].mutatedPartId = cfg.muts[k];
+        temp.pieces[Number(k)].partScale = 1.1;
+      });
+      const snap = temp.createSnapshot();
+      snap.isStarterSample = true;
+      GameState.shelfCollection.push(snap);
+    });
+  }
+
+  // =========================================================
+  // 工房の飾り (20種類のアニメーション＆インタラクティブ装飾 = 15個以上)
+  // =========================================================
+  const Decor = {
+    lampSwing: 0,
+    gearBoost: 0,
+    clockChime: 0,
+    yarnRoll: 0,
+    catLove: 0,
+    frameTwinkle: 0,
+    clouds: [
+      { x: 400, y: 162, s: 0.85, v: 11 },
+      { x: 530, y: 188, s: 0.7, v: 8 },
+      { x: 630, y: 154, s: 0.8, v: 13 }
+    ],
+    bird: { x: 360, y: 178 },
+    butterfly: { x: 500, y: 255 },
+    dust: Array.from({ length: 22 }, () => ({
+      x: 175 + Math.random() * 790,
+      y: 125 + Math.random() * 640,
+      r: 1.5 + Math.random() * 2.5,
+      phase: Math.random() * Math.PI * 2
+    })),
+
+    update(dt, t) {
+      this.lampSwing *= Math.pow(0.4, dt);
+      this.gearBoost *= Math.pow(0.35, dt);
+      this.clockChime = Math.max(0, this.clockChime - dt);
+      this.yarnRoll *= Math.pow(0.3, dt);
+      this.catLove = Math.max(0, this.catLove - dt);
+      this.frameTwinkle = Math.max(0, this.frameTwinkle - dt);
+
+      this.clouds.forEach(cl => {
+        cl.x += cl.v * dt;
+        if (cl.x > 715) cl.x = 355;
+      });
+      this.bird.x += 40 * dt;
+      if (this.bird.x > 750) this.bird.x = 340;
+
+      this.butterfly.x = 565 + Math.sin(t * 0.65) * 230;
+      this.butterfly.y = 250 + Math.cos(t * 1.1) * 52;
+    },
+
+    tryTapDecor(wx, wy) {
+      if (Math.hypot(wx - 280, wy - 186) < 42) {
+        this.lampSwing = 0.45;
+        Sound.playDecor('bell');
+        return true;
+      }
+      if (Math.hypot(wx - 235, wy - 242) < 45) {
+        this.gearBoost = 8;
+        Sound.playDecor('gear');
+        return true;
+      }
+      if (Math.hypot(wx - 775, wy - 192) < 40) {
+        this.clockChime = 1.0;
+        Sound.playDecor('clock');
+        spawnNote(775, 155, '#ffd32a');
+        return true;
+      }
+      if (wx > 845 && wx < 915 && wy > 155 && wy < 225) {
+        this.frameTwinkle = 1.0;
+        Sound.playDecor('star');
+        spawnBurst(880, 190, 8);
+        return true;
+      }
+      if (Math.hypot(wx - 660, wy - 266) < 42) {
+        this.catLove = 1.2;
+        Sound.playDecor('cat');
+        spawnNote(660, 232, '#ff9ff3');
+        return true;
+      }
+      if (Math.hypot(wx - 222, wy - 318) < 34) {
+        Sound.playDecor('gold');
+        spawnBurst(222, 305, 12, ['#ffd700', '#fff59d']);
+        return true;
+      }
+      if (Math.hypot(wx - 822, wy - 318) < 32) {
+        this.yarnRoll = 1.0;
+        Sound.playDecor('yarn');
+        return true;
+      }
+      return false;
+    },
+
+    drawBackgroundAndDecor(c, t) {
+      // 外周の暖かい木枠背景
+      c.fillStyle = '#5c3a21';
+      c.fillRect(-400, -300, W + 800, H + 600);
+
+      // 工房の明るい壁紙エリア
+      c.fillStyle = '#faeacc';
+      c.fillRect(162, 0, 814, 286);
+      c.fillStyle = '#f3ddb6';
+      for (let x = 172; x < 970; x += 44) {
+        c.fillRect(x, 0, 20, 286);
+      }
+
+      // 飾り1: 大きな窓と移ろう空 (昼〜夕焼け〜星空)
+      const skyCycle = (Math.sin(t * 0.045 - 1.2) + 1) * 0.5;
+      c.save();
+      roundRectPath(c, 378, 134, 304, 132, 14);
+      c.clip();
+      const skyGrad = c.createLinearGradient(0, 134, 0, 266);
+      if (skyCycle < 0.6) {
+        skyGrad.addColorStop(0, '#74b9ff');
+        skyGrad.addColorStop(1, '#dff9fb');
+      } else {
+        skyGrad.addColorStop(0, '#5f27cd');
+        skyGrad.addColorStop(0.6, '#ff9f43');
+        skyGrad.addColorStop(1, '#feca57');
+      }
+      c.fillStyle = skyGrad;
+      c.fillRect(378, 134, 304, 132);
+
+      if (skyCycle >= 0.6) {
+        c.fillStyle = '#fff9c4';
+        [[415, 155], [475, 148], [565, 160], [635, 150], [600, 182]].forEach(([sx, sy], i) => {
+          const sr = 2 + Math.sin(t * 3 + i) * 1.2;
+          c.beginPath();
+          c.arc(sx, sy, Math.max(0.5, sr), 0, Math.PI * 2);
+          c.fill();
+        });
+      }
+
+      // 飾り2: 流れる雲
+      c.fillStyle = 'rgba(255,255,255,0.9)';
+      this.clouds.forEach(cl => {
+        c.beginPath();
+        c.arc(cl.x, cl.y, 15 * cl.s, 0, Math.PI * 2);
+        c.arc(cl.x + 14 * cl.s, cl.y - 5 * cl.s, 18 * cl.s, 0, Math.PI * 2);
+        c.arc(cl.x + 30 * cl.s, cl.y, 13 * cl.s, 0, Math.PI * 2);
+        c.fill();
+      });
+
+      // 飾り3: 窓の外の小鳥
+      const wingY = Math.sin(t * 10) * 5;
+      c.strokeStyle = '#2d3436';
+      c.lineWidth = 2.5;
+      c.beginPath();
+      c.moveTo(this.bird.x - 8, this.bird.y + wingY);
+      c.quadraticCurveTo(this.bird.x - 3, this.bird.y - 5, this.bird.x, this.bird.y);
+      c.quadraticCurveTo(this.bird.x + 3, this.bird.y - 5, this.bird.x + 8, this.bird.y + wingY);
+      c.stroke();
+      c.restore();
+
+      c.strokeStyle = '#8c5832';
+      c.lineWidth = 8;
+      roundRectPath(c, 378, 134, 304, 132, 14);
+      c.stroke();
+      c.lineWidth = 4.5;
+      c.beginPath();
+      c.moveTo(530, 134);
+      c.lineTo(530, 266);
+      c.moveTo(378, 200);
+      c.lineTo(682, 200);
+      c.stroke();
+
+      // 飾り4: 壁の回転する3連歯車
+      const gAng = t * (0.6 + this.gearBoost);
+      [
+        { x: 222, y: 236, r: 20, col: '#d4af37', dir: 1 },
+        { x: 254, y: 250, r: 15, col: '#cd7f32', dir: -1.35 },
+        { x: 242, y: 215, r: 12, col: '#b8860b', dir: -1.6 }
+      ].forEach(g => {
+        c.save();
+        c.translate(g.x, g.y);
+        c.rotate(gAng * g.dir);
+        c.fillStyle = g.col;
+        for (let i = 0; i < 8; i++) {
+          c.rotate(Math.PI / 4);
+          c.fillRect(-3.5, -g.r - 4, 7, 6);
+        }
+        c.beginPath();
+        c.arc(0, 0, g.r, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#faeacc';
+        c.beginPath();
+        c.arc(0, 0, g.r * 0.38, 0, Math.PI * 2);
+        c.fill();
+        c.restore();
+      });
+
+      // 飾り5: 揺れるペンダントライト
+      c.save();
+      c.translate(280, 118);
+      c.rotate(Math.sin(t * 1.8) * 0.06 + Math.sin(t * 8) * this.lampSwing);
+      c.strokeStyle = '#4a321f';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.moveTo(0, 0);
+      c.lineTo(0, 42);
+      c.stroke();
+      const glow = c.createRadialGradient(0, 60, 4, 0, 60, 52);
+      glow.addColorStop(0, 'rgba(255, 234, 167, 0.7)');
+      glow.addColorStop(1, 'rgba(255, 234, 167, 0)');
+      c.fillStyle = glow;
+      c.beginPath();
+      c.arc(0, 60, 52, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#e67e22';
+      c.beginPath();
+      c.arc(0, 52, 22, Math.PI, Math.PI * 2);
+      c.closePath();
+      c.fill();
+      c.fillStyle = '#fff59d';
+      c.beginPath();
+      c.arc(0, 54, 7, 0, Math.PI);
+      c.fill();
+      c.restore();
+
+      // 飾り6: 壁掛け振り子時計
+      c.save();
+      c.translate(775, 186);
+      c.save();
+      c.rotate(Math.sin(t * 3.2) * 0.28);
+      c.strokeStyle = '#8c5832';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.moveTo(0, 20);
+      c.lineTo(0, 50);
+      c.stroke();
+      c.fillStyle = '#ffd700';
+      c.beginPath();
+      c.arc(0, 52, 8, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+      const cs = 1 + Math.sin(this.clockChime * Math.PI) * 0.15;
+      c.scale(cs, cs);
+      c.fillStyle = '#8c5832';
+      c.beginPath();
+      c.arc(0, 0, 27, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#fffdf5';
+      c.beginPath();
+      c.arc(0, 0, 21, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = '#3d3d3d';
+      c.lineWidth = 2.5;
+      c.beginPath();
+      c.moveTo(0, 0);
+      c.lineTo(Math.cos(t * 0.5) * 14, Math.sin(t * 0.5) * 14);
+      c.moveTo(0, 0);
+      c.lineTo(Math.cos(t * 0.06) * 10, Math.sin(t * 0.06) * 10);
+      c.stroke();
+      c.restore();
+
+      // 飾り7: 星と月の小さな額縁
+      c.save();
+      c.fillStyle = '#303952';
+      roundRectPath(c, 848, 158, 56, 60, 6);
+      c.fill();
+      c.lineWidth = 4.5;
+      c.strokeStyle = '#c48f5a';
+      c.stroke();
+      c.fillStyle = '#ffeaa7';
+      c.beginPath();
+      c.arc(873, 188, 12, 0.4, Math.PI * 1.65);
+      c.quadraticCurveTo(865, 188, 879, 177);
+      c.fill();
+      c.beginPath();
+      c.arc(889, 177, 3.5 + this.frameTwinkle * 4, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+
+      // 飾り8: ガーランド三角旗
+      const flagColors = ['#ff6b6b', '#feca57', '#48dbfb', '#1dd1a1', '#ff9ff3'];
+      [[175, 368], [695, 962]].forEach(([xStart, xEnd], gIdx) => {
+        const count = 4;
+        const step = (xEnd - xStart) / count;
+        for (let i = 0; i < count; i++) {
+          const fx = xStart + i * step;
+          const sway = Math.sin(t * 2.4 + i) * 3;
+          c.fillStyle = flagColors[(i + gIdx * 2) % flagColors.length];
+          c.beginPath();
+          c.moveTo(fx, 120);
+          c.lineTo(fx + step, 120);
+          c.lineTo(fx + step * 0.5 + sway, 143);
+          c.closePath();
+          c.fill();
+        }
+      });
+
+      // 飾り9: 机の奥から覗く黒猫
+      c.save();
+      c.translate(660, 276);
+      c.strokeStyle = '#2d3436';
+      c.lineWidth = 7.5;
+      c.lineCap = 'round';
+      c.beginPath();
+      c.moveTo(22, 6);
+      c.quadraticCurveTo(44 + Math.sin(t * 3.2) * 11, -14, 36 + Math.sin(t * 3.2) * 14, -30);
+      c.stroke();
+      c.fillStyle = '#2d3436';
+      c.beginPath();
+      c.arc(0, 0, 20, Math.PI, Math.PI * 2);
+      c.fill();
+      c.beginPath();
+      c.moveTo(-17, -7);
+      c.lineTo(-20, -25);
+      c.lineTo(-5, -16);
+      c.moveTo(17, -7);
+      c.lineTo(20, -25);
+      c.lineTo(5, -16);
+      c.fill();
+      if (Math.sin(t * 1.7) <= 0.95) {
+        c.fillStyle = '#ffeaa7';
+        c.beginPath();
+        c.arc(-7, -8, 4, 0, Math.PI * 2);
+        c.arc(7, -8, 4, 0, Math.PI * 2);
+        c.fill();
+      }
+      if (this.catLove > 0) {
+        c.fillStyle = '#ff6b81';
+        c.beginPath();
+        c.arc(0, -32 - (1.2 - this.catLove) * 14, 5.5, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.restore();
+
+      // === スリムで明るい上部コレクション飾り棚 (欠陥1の解消: 空の巨大茶色板を廃止しオープンなショーケース棚へ) ===
+      c.fillStyle = 'rgba(255, 248, 232, 0.78)';
+      roundRectPath(c, SHELF_RECT.x, SHELF_RECT.y, SHELF_RECT.w, SHELF_RECT.h, 14);
+      c.fill();
+      c.strokeStyle = '#b57c4a';
+      c.lineWidth = 4;
+      c.stroke();
+      // 7つの明るいコレクション台座スポット
+      for (let i = 0; i < SHELF_MAX_SLOTS; i++) {
+        const sp = getShelfSlotCoords(i);
+        c.fillStyle = 'rgba(225, 185, 135, 0.35)';
+        c.beginPath();
+        c.ellipse(sp.x, sp.y + 34, 38, 9, 0, 0, Math.PI * 2);
+        c.fill();
+      }
+      // 棚の下辺の明るい木製シェルフ板
+      c.fillStyle = '#b87a44';
+      roundRectPath(c, SHELF_RECT.x - 4, SHELF_RECT.y + SHELF_RECT.h - 12, SHELF_RECT.w + 8, 14, 6);
+      c.fill();
+      c.strokeStyle = '#7a4921';
+      c.lineWidth = 2.5;
+      c.stroke();
+
+      // 飾り10: 棚の両端の観葉ツタ
+      [SHELF_RECT.x + 10, SHELF_RECT.x + SHELF_RECT.w - 10].forEach((vx, idx) => {
+        c.strokeStyle = '#27ae60';
+        c.lineWidth = 3;
+        const sw = Math.sin(t * 2 + idx) * 4;
+        c.beginPath();
+        c.moveTo(vx, 114);
+        c.quadraticCurveTo(vx + sw, 142, vx - sw, 168);
+        c.stroke();
+        c.fillStyle = '#2ecc71';
+        for (let k = 0; k < 3; k++) {
+          c.beginPath();
+          c.ellipse(vx + (k % 2 === 0 ? 6 : -6), 126 + k * 13, 6.5, 3.8, k, 0, Math.PI * 2);
+          c.fill();
+        }
+      });
+
+      // === 広い木目の修理作業台 (ワークベンチ) ===
+      const deskGrad = c.createLinearGradient(0, 274, 0, H);
+      deskGrad.addColorStop(0, '#cf945e');
+      deskGrad.addColorStop(1, '#a16b3b');
+      c.fillStyle = deskGrad;
+      c.fillRect(162, 274, 814, 526);
+      c.strokeStyle = '#6e4320';
+      c.lineWidth = 5;
+      c.beginPath();
+      c.moveTo(162, 276);
+      c.lineTo(976, 276);
+      c.stroke();
+
+      // 作業台中央のワークマットと真鍮鋲 (飾り11)
+      c.fillStyle = '#6fa183';
+      roundRectPath(c, 336, 316, 468, 344, 26);
+      c.fill();
+      c.strokeStyle = '#4e7a60';
+      c.lineWidth = 4;
+      c.stroke();
+      c.fillStyle = '#ffd32a';
+      [[356, 336], [784, 336], [356, 640], [784, 640]].forEach(([bx, by]) => {
+        c.beginPath();
+        c.arc(bx, by, 5.5, 0, Math.PI * 2);
+        c.fill();
+      });
+      c.fillStyle = 'rgba(255, 248, 225, 0.24)';
+      c.beginPath();
+      c.arc(WORK_CX, WORK_CY, 126, 0, Math.PI * 2);
+      c.fill();
+
+      // 飾り12: 小さなランタン灯
+      c.fillStyle = '#4a321f';
+      roundRectPath(c, 916, 248, 32, 42, 6);
+      c.fill();
+      c.fillStyle = 'rgba(255, 214, 102, 0.88)';
+      c.beginPath();
+      c.arc(932, 270, 9.5 + Math.sin(t * 9) * 1.5, 0, Math.PI * 2);
+      c.fill();
+
+      // 飾り13: 金継ぎの金粉ツボ
+      c.fillStyle = '#2980b9';
+      c.beginPath();
+      c.ellipse(222, 318, 22, 18, 0, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#ffd700';
+      c.beginPath();
+      c.ellipse(222, 308, 15, 6.5, 0, 0, Math.PI * 2);
+      c.fill();
+      for (let i = 0; i < 3; i++) {
+        const gy = 298 - ((t * 24 + i * 11) % 24);
+        c.beginPath();
+        c.arc(215 + i * 7, gy, 2.4, 0, Math.PI * 2);
+        c.fill();
+      }
+
+      // 飾り14: カラフル絵筆立て
+      c.fillStyle = '#d35400';
+      roundRectPath(c, 274, 300, 28, 32, 5);
+      c.fill();
+      [['#eb4d4b', -6], ['#48dbfb', 0], ['#ffd700', 6]].forEach(([col, dx]) => {
+        c.strokeStyle = '#6d4c41';
+        c.lineWidth = 3.8;
+        c.beginPath();
+        c.moveTo(288 + dx, 300);
+        c.lineTo(288 + dx * 1.4, 277);
+        c.stroke();
+        c.fillStyle = col;
+        c.beginPath();
+        c.arc(288 + dx * 1.4, 275, 4.2, 0, Math.PI * 2);
+        c.fill();
+      });
+
+      // 飾り15: ボタン入りガラス小瓶
+      c.fillStyle = 'rgba(235, 250, 255, 0.62)';
+      roundRectPath(c, 868, 288, 34, 42, 8);
+      c.fill();
+      ['#ff6b6b', '#ffd32a', '#1dd1a1', '#54a0ff'].forEach((col, i) => {
+        c.fillStyle = col;
+        c.beginPath();
+        c.arc(879 + (i % 2) * 12, 320 - Math.floor(i / 2) * 11, 5, 0, Math.PI * 2);
+        c.fill();
+      });
+      c.fillStyle = '#8c5832';
+      roundRectPath(c, 872, 282, 26, 7, 3);
+      c.fill();
+
+      // 飾り16: 毛糸玉
+      c.save();
+      c.translate(822 + Math.sin(t * 10) * this.yarnRoll * 10, 316);
+      c.rotate(this.yarnRoll * 2);
+      c.fillStyle = '#ff9ff3';
+      c.beginPath();
+      c.arc(0, 0, 17, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = '#f368e0';
+      c.lineWidth = 2;
+      c.beginPath();
+      c.arc(-3, -2, 11, 0.2, 2.5);
+      c.arc(4, 3, 10, 3.2, 5.5);
+      c.stroke();
+      c.restore();
+
+      // 飾り17: 虫眼鏡
+      c.save();
+      c.translate(216, 734);
+      c.rotate(-0.5);
+      c.strokeStyle = '#6d4c41';
+      c.lineWidth = 7.5;
+      c.beginPath();
+      c.moveTo(0, 18);
+      c.lineTo(0, 42);
+      c.stroke();
+      c.fillStyle = 'rgba(210, 245, 255, 0.55)';
+      c.strokeStyle = '#d4af37';
+      c.lineWidth = 4.5;
+      c.beginPath();
+      c.arc(0, 0, 18, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.restore();
+
+      // 飾り18: 接着剤チューブ
+      c.save();
+      c.translate(292, 748);
+      c.rotate(0.25);
+      c.fillStyle = '#ffffff';
+      roundRectPath(c, -20, -9, 40, 18, 5);
+      c.fill();
+      c.fillStyle = '#ff5252';
+      c.fillRect(-9, -9, 18, 18);
+      c.fillStyle = '#feca57';
+      c.beginPath();
+      c.moveTo(20, -5);
+      c.lineTo(31, 0);
+      c.lineTo(20, 5);
+      c.closePath();
+      c.fill();
+      c.restore();
+
+      // 飾り19: 小さなレンチ
+      c.save();
+      c.translate(856, 748);
+      c.rotate(-0.35);
+      c.strokeStyle = '#dfe4ea';
+      c.lineWidth = 6;
+      c.beginPath();
+      c.moveTo(-20, 0);
+      c.lineTo(18, 0);
+      c.stroke();
+      c.fillStyle = '#eb4d4b';
+      roundRectPath(c, -32, -7, 19, 14, 5);
+      c.fill();
+      c.restore();
+
+      // 飾り20: 光の粒子とひらひら飛ぶ蝶々
+      this.dust.forEach(d => {
+        const alpha = 0.25 + (Math.sin(t * 1.6 + d.phase) + 1) * 0.25;
+        c.fillStyle = `rgba(255, 245, 190, ${alpha.toFixed(2)})`;
+        c.beginPath();
+        c.arc(d.x + Math.sin(t * 0.7 + d.phase) * 14, d.y + Math.cos(t * 0.5 + d.phase) * 10, d.r, 0, Math.PI * 2);
+        c.fill();
+      });
+
+      c.save();
+      c.translate(this.butterfly.x, this.butterfly.y);
+      const bf = Math.abs(Math.sin(t * 11));
+      c.fillStyle = '#ffeaa7';
+      c.beginPath();
+      c.ellipse(-6 * bf, -3, 8 * bf + 2, 6, -0.3, 0, Math.PI * 2);
+      c.ellipse(6 * bf, -3, 8 * bf + 2, 6, 0.3, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    }
+  };
+
+  // =========================================================
+  // 上部コレクション棚・左セレクター・右大型カラフルパーツ図鑑の描画
+  // =========================================================
+  function drawUIAndCollections(c, t) {
+    // 1. 上部コレクション棚: 最初から絵が見えていて、直した物が1つずつ大きく溜まっていく (スケール0.44で大きく明快)
+    GameState.shelfCollection.forEach((snap, idx) => {
+      if (!snap) return;
+      const pos = getShelfSlotCoords(idx);
+      drawSnapshotCreature(c, snap, pos.x, pos.y, 0.43, t);
+      // 自分が直して溜めた作品には足元に金色のキラキラ台座リングがつく
+      if (snap.isPlayerMade) {
+        c.strokeStyle = '#ffd700';
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.ellipse(pos.x, pos.y + 36, 36, 8, 0, 0, Math.PI * 2);
+        c.stroke();
+      }
+    });
+
+    // 2. 左パネル: 直せる物10種セレクター
+    c.fillStyle = '#4a2e1b';
+    roundRectPath(c, 6, 8, 150, 784, 16);
+    c.fill();
+    LEFT_SLOTS.forEach(slot => {
+      const isSelected = GameState.currentObj && GameState.currentObj.baseId === slot.item.id;
+      c.fillStyle = isSelected ? '#fff2a6' : '#e6c8a5';
+      roundRectPath(c, slot.x, slot.y, slot.w, slot.h, 12);
+      c.fill();
+      c.lineWidth = isSelected ? 4.5 : 2;
+      c.strokeStyle = isSelected ? '#ff9f43' : '#8c5832';
+      c.stroke();
+
+      c.save();
+      c.translate(slot.x + slot.w * 0.5, slot.y + slot.h * 0.52);
+      c.scale(0.28, 0.28);
+      slot.item.draw(c);
+      c.restore();
+    });
+
+    // 3. 右パネル (欠陥2の解消): 明るいクリーム色の大きなパーツ図鑑ボード！
+    // 18種のバナナ・タイヤ・ネコ耳などが最初からカラフルで大きな絵として一目で分かる
+    c.fillStyle = '#f8e6c8';
+    roundRectPath(c, RIGHT_PANEL.x, RIGHT_PANEL.y, RIGHT_PANEL.w, RIGHT_PANEL.h, 18);
+    c.fill();
+    c.lineWidth = 4.5;
+    c.strokeStyle = '#a86d3b';
+    c.stroke();
+
+    RIGHT_SLOTS.forEach(slot => {
+      const collected = slot.count > 0;
+      const pop = 1 + Math.sin(slot.popAnim * Math.PI) * 0.26;
+      c.save();
+      c.translate(slot.x + slot.w * 0.5, slot.y + slot.h * 0.5);
+      c.scale(pop, pop);
+
+      // 明るくカラフルな個別パステル背景カード (暗いグレーや半透明シルエットを完全廃止)
+      c.fillStyle = collected ? '#ffffff' : slot.part.cardBg;
+      roundRectPath(c, -slot.w * 0.5, -slot.h * 0.5, slot.w, slot.h, 13);
+      c.fill();
+      c.lineWidth = collected ? 4 : 2;
+      c.strokeStyle = collected ? '#ff9f1a' : '#d9b991';
+      c.stroke();
+
+      // 大きくフルカラーでパーツイラストを描画 (scale 0.94)
+      c.save();
+      c.scale(0.94, 0.94);
+      slot.part.draw(c, collected ? t : 0.4, 0);
+      c.restore();
+
+      // すり替わりでゲットしたパーツには金色のキラキラ星バッジが溜まる
+      if (collected) {
+        const stars = Math.min(5, slot.count);
+        for (let s = 0; s < stars; s++) {
+          const sx = -slot.w * 0.5 + 14 + s * 14;
+          const sy = slot.h * 0.5 - 11;
+          c.fillStyle = '#ffd32a';
+          c.strokeStyle = '#b37400';
+          c.lineWidth = 1.5;
+          c.beginPath();
+          c.arc(sx, sy, 5, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
+        }
+      }
+      c.restore();
+    });
+
+    // 右下①: 変貌パワー蓄積フラスコ
+    c.save();
+    c.fillStyle = '#ffffff';
+    roundRectPath(c, GAUGE_BOX.x, GAUGE_BOX.y, GAUGE_BOX.w, GAUGE_BOX.h, 24);
+    c.fill();
+    const fillH = Math.max(22, (GAUGE_BOX.h - 8) * GameState.chaosLevel);
+    c.save();
+    roundRectPath(c, GAUGE_BOX.x + 4, GAUGE_BOX.y + 4, GAUGE_BOX.w - 8, GAUGE_BOX.h - 8, 20);
+    c.clip();
+    const gGrad = c.createLinearGradient(0, GAUGE_BOX.y + GAUGE_BOX.h, 0, GAUGE_BOX.y);
+    gGrad.addColorStop(0, '#ff9f43');
+    gGrad.addColorStop(0.5, '#ff6b81');
+    gGrad.addColorStop(1, '#48dbfb');
+    c.fillStyle = gGrad;
+    c.fillRect(GAUGE_BOX.x, GAUGE_BOX.y + GAUGE_BOX.h - fillH, GAUGE_BOX.w, fillH);
+    c.fillStyle = 'rgba(255,255,255,0.75)';
+    for (let b = 0; b < 5; b++) {
+      const by = GAUGE_BOX.y + GAUGE_BOX.h - ((t * 42 + b * 32) % fillH);
+      c.beginPath();
+      c.arc(GAUGE_BOX.x + 14 + (b % 3) * 14, by, 4, 0, Math.PI * 2);
+      c.fill();
+    }
+    c.restore();
+    c.lineWidth = 3.5;
+    c.strokeStyle = GameState.gaugePulse > 0 ? '#ff9f1a' : '#74b9ff';
+    roundRectPath(c, GAUGE_BOX.x, GAUGE_BOX.y, GAUGE_BOX.w, GAUGE_BOX.h, 24);
+    c.stroke();
+    c.restore();
+
+    // 右下②: ゲットしたパーツがどんどん溜まる明るいワイドガラス瓶
+    c.save();
+    c.fillStyle = 'rgba(255, 255, 255, 0.78)';
+    roundRectPath(c, JAR_BOX.x, JAR_BOX.y + 10, JAR_BOX.w, JAR_BOX.h - 10, 18);
+    c.fill();
+    c.save();
+    roundRectPath(c, JAR_BOX.x + 3, JAR_BOX.y + 13, JAR_BOX.w - 6, JAR_BOX.h - 16, 15);
+    c.clip();
+    GameState.jarParts.forEach(jp => {
+      c.save();
+      const by = jp.oy - Math.sin(jp.bounce * Math.PI) * 14;
+      c.translate(JAR_BOX.x + jp.ox, JAR_BOX.y + by);
+      c.rotate(jp.rot);
+      c.scale(0.46, 0.46);
+      PART_MAP[jp.partId].draw(c, t, 0);
+      c.restore();
+    });
+    c.restore();
+    c.strokeStyle = '#74b9ff';
+    c.lineWidth = 3.5;
+    roundRectPath(c, JAR_BOX.x, JAR_BOX.y + 10, JAR_BOX.w, JAR_BOX.h - 10, 18);
+    c.stroke();
+    c.fillStyle = '#c48f5a';
+    roundRectPath(c, JAR_BOX.x + 36, JAR_BOX.y, JAR_BOX.w - 72, 13, 5);
+    c.fill();
+    c.restore();
+
+    // 4. 下部中央: 4つの変貌段階ステップメダル (普通 → 少し変 → 半分生き物 → 羽が生えて鳴く謎の生き物)
+    const curStage = GameState.currentObj ? GameState.currentObj.stage : 1;
+    for (let st = 1; st <= 4; st++) {
+      const mx = 456 + (st - 1) * 76;
+      const my = 728;
+      const active = curStage >= st;
+      const current = curStage === st;
+
+      if (st < 4) {
+        c.strokeStyle = curStage > st ? '#ffd32a' : 'rgba(90, 55, 25, 0.4)';
+        c.lineWidth = 6;
+        c.beginPath();
+        c.moveTo(mx + 26, my);
+        c.lineTo(mx + 50, my);
+        c.stroke();
+      }
+
+      c.save();
+      c.translate(mx, my);
+      if (current) {
+        const s = 1 + Math.sin(t * 4.5) * 0.09;
+        c.scale(s, s);
+      }
+      c.fillStyle = active ? (st === 4 ? '#ff9ff3' : '#fff3a8') : 'rgba(80, 48, 24, 0.45)';
+      c.strokeStyle = active ? '#ffd32a' : '#7a5230';
+      c.lineWidth = current ? 4.5 : 2.5;
+      c.beginPath();
+      c.arc(0, 0, 27, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+
+      c.globalAlpha = active ? 1.0 : 0.4;
+      if (st === 1) {
+        c.fillStyle = '#59b9f7';
+        roundRectPath(c, -11, -9, 22, 19, 4);
+        c.fill();
+      } else if (st === 2) {
+        c.fillStyle = '#59b9f7';
+        roundRectPath(c, -12, -6, 16, 16, 4);
+        c.fill();
+        c.strokeStyle = '#ffdf22';
+        c.lineWidth = 5;
+        c.beginPath();
+        c.arc(7, -4, 10, -0.8, 1.4);
+        c.stroke();
+      } else if (st === 3) {
+        c.fillStyle = '#ffffff';
+        c.beginPath();
+        c.arc(-7, 0, 7, 0, Math.PI * 2);
+        c.arc(7, 0, 7, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#2d3436';
+        c.beginPath();
+        c.arc(-6, 0, 3.2, 0, Math.PI * 2);
+        c.arc(8, 0, 3.2, 0, Math.PI * 2);
+        c.fill();
+      } else {
+        c.fillStyle = '#48dbfb';
+        c.beginPath();
+        c.ellipse(-14, -2, 9, 4.5, -0.4, 0, Math.PI * 2);
+        c.ellipse(14, -2, 9, 4.5, 0.4, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#ff6b81';
+        c.beginPath();
+        c.arc(0, 2, 8.5, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#fff';
+        c.beginPath();
+        c.arc(-3, 0, 2.3, 0, Math.PI * 2);
+        c.arc(3, 0, 2.3, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.restore();
+    }
+  }
+
+  // =========================================================
+  // 非言語アニメーションガイド (白いおててアイコン)
+  // =========================================================
+  function drawHandIcon(c, x, y, press = 0) {
+    c.save();
+    c.translate(x, y);
+    const sc = 1 - press * 0.14;
+    c.scale(sc, sc);
+    if (press > 0.3) {
+      c.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.arc(0, -14, 18 + press * 14, 0, Math.PI * 2);
+      c.stroke();
+    }
+    c.fillStyle = '#ffffff';
+    c.strokeStyle = '#576574';
+    c.lineWidth = 3;
+    roundRectPath(c, -5, -18, 11, 24, 5);
+    c.fill();
+    c.stroke();
+    c.beginPath();
+    c.arc(2, 8, 14, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.restore();
+  }
+
+  function drawNonVerbalGuide(c, t) {
+    const obj = GameState.currentObj;
+    if (!obj) return;
+
+    if (obj.state === 'INTACT' && (!GameState.tutorialDoneTap || (GameState.idleSeconds > 6 && obj.stage < 4))) {
+      const cycle = (t * 1.4) % 1;
+      const press = cycle < 0.45 ? Math.sin((cycle / 0.45) * Math.PI) : 0;
+      drawHandIcon(c, WORK_CX + 32, WORK_CY + 28 - (1 - press) * 10, press);
+    } else if (obj.state === 'BROKEN' && !GameState.draggingPiece && (!GameState.tutorialDoneDrag || GameState.idleSeconds > 5)) {
+      const targetPiece = obj.pieces.find(p => !p.attached && !p.snapping);
+      if (targetPiece) {
+        const p = (t * 0.8) % 1;
+        const ease = p < 0.75 ? (p / 0.75) : 1;
+        const gx = targetPiece.x + (WORK_CX + targetPiece.centroidX - targetPiece.x) * ease;
+        const gy = targetPiece.y + (WORK_CY + targetPiece.centroidY - targetPiece.y) * ease;
+        drawHandIcon(c, gx, gy + 16, p < 0.75 ? 0.6 : 0);
+      }
+    }
+  }
+
+  // =========================================================
+  // エフェクト更新＆描画 (変身スターバースト・連鎖稲妻・音符・飛行アイコン)
+  // =========================================================
+  function updateAndDrawEffects(c, dt, t) {
+    // パーツすり替わり瞬間の大輪スターバースト＆衝撃リング
+    for (let i = transformFlashes.length - 1; i >= 0; i--) {
+      const f = transformFlashes[i];
+      f.t += dt / f.dur;
+      if (f.t >= 1) {
+        transformFlashes.splice(i, 1);
+        continue;
+      }
+      const alpha = 1 - f.t;
+      const rad = 22 + f.t * 68;
+      c.save();
+      c.translate(f.x, f.y);
+      c.strokeStyle = `rgba(255, 240, 100, ${alpha})`;
+      c.lineWidth = 7 * alpha;
+      c.beginPath();
+      c.arc(0, 0, rad, 0, Math.PI * 2);
+      c.stroke();
+
+      // 放射状の光線スパイク
+      c.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
+      c.lineWidth = 4 * alpha;
+      for (let k = 0; k < 8; k++) {
+        const a = (k * Math.PI) / 4 + f.t * 0.8;
+        c.beginPath();
+        c.moveTo(Math.cos(a) * (rad * 0.55), Math.sin(a) * (rad * 0.55));
+        c.lineTo(Math.cos(a) * (rad * 1.25), Math.sin(a) * (rad * 1.25));
+        c.stroke();
+      }
+      c.restore();
+    }
+
+    // 連鎖ライトニングアーク
+    for (let i = chainArcs.length - 1; i >= 0; i--) {
+      const a = chainArcs[i];
+      a.life -= dt;
+      if (a.life <= 0) {
+        chainArcs.splice(i, 1);
+        continue;
+      }
+      const alpha = a.life / a.maxLife;
+      const mx = (a.x1 + a.x2) * 0.5 + (Math.random() - 0.5) * 28;
+      const my = (a.y1 + a.y2) * 0.5 + (Math.random() - 0.5) * 28;
+      c.save();
+      c.strokeStyle = `rgba(255, 238, 90, ${alpha})`;
+      c.lineWidth = 6.5;
+      c.beginPath();
+      c.moveTo(a.x1, a.y1);
+      c.lineTo(mx, my);
+      c.lineTo(a.x2, a.y2);
+      c.stroke();
+      c.strokeStyle = `rgba(255, 130, 245, ${alpha})`;
+      c.lineWidth = 2.8;
+      c.stroke();
+      c.restore();
+    }
+
+    // パーティクル
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        particles.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 175 * dt;
+      const ratio = Math.max(0, p.life / p.maxLife);
+      c.save();
+      c.globalAlpha = ratio;
+      c.fillStyle = p.color;
+      c.translate(p.x, p.y);
+      if (p.star) {
+        c.rotate(t * 5);
+        c.beginPath();
+        for (let k = 0; k < 5; k++) {
+          const ang = (k * Math.PI * 2) / 5;
+          c.lineTo(Math.cos(ang) * p.r, Math.sin(ang) * p.r);
+          c.lineTo(Math.cos(ang + 0.62) * (p.r * 0.45), Math.sin(ang + 0.62) * (p.r * 0.45));
+        }
+        c.closePath();
+        c.fill();
+      } else {
+        c.beginPath();
+        c.arc(0, 0, p.r * ratio, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.restore();
+    }
+
+    // 浮遊する音符 (図形パス描画)
+    for (let i = floatingNotes.length - 1; i >= 0; i--) {
+      const n = floatingNotes[i];
+      n.life -= dt;
+      if (n.life <= 0) {
+        floatingNotes.splice(i, 1);
+        continue;
+      }
+      n.x += n.vx * dt + Math.sin(t * 5 + i) * 0.4;
+      n.y += n.vy * dt;
+      c.save();
+      c.globalAlpha = Math.min(1, (n.life / n.maxLife) * 1.4);
+      c.translate(n.x, n.y);
+      c.fillStyle = n.color;
+      c.strokeStyle = n.color;
+      c.lineWidth = 3.2;
+      c.beginPath();
+      c.ellipse(-5, 6, 6, 4.5, -0.3, 0, Math.PI * 2);
+      c.fill();
+      c.beginPath();
+      c.moveTo(0, 5);
+      c.lineTo(0, -13);
+      if (n.double) {
+        c.lineTo(14, -16);
+        c.lineTo(14, 2);
+        c.stroke();
+        c.beginPath();
+        c.ellipse(9, 3, 6, 4.5, -0.3, 0, Math.PI * 2);
+        c.fill();
+      } else {
+        c.quadraticCurveTo(10, -10, 8, -2);
+        c.stroke();
+      }
+      c.restore();
+    }
+
+    // コレクション棚やパーツ図鑑へ飛んでいくアイコン
+    for (let i = flyingIcons.length - 1; i >= 0; i--) {
+      const f = flyingIcons[i];
+      f.t += dt / f.dur;
+      if (f.t >= 1) {
+        if (f.onArrive) f.onArrive();
+        flyingIcons.splice(i, 1);
+        continue;
+      }
+      const e = 1 - Math.pow(1 - f.t, 3);
+      const arc = Math.sin(f.t * Math.PI) * -65;
+      const cx = f.sx + (f.tx - f.sx) * e;
+      const cy = f.sy + (f.ty - f.sy) * e + arc;
+      c.save();
+      if (f.kind === 'part') {
+        c.translate(cx, cy);
+        c.scale(0.95, 0.95);
+        PART_MAP[f.partId].draw(c, t, 0);
+      } else if (f.kind === 'shelf') {
+        drawSnapshotCreature(c, f.snap, cx, cy, 0.65 - e * 0.22, t);
+      }
+      c.restore();
+    }
+  }
+
+  // =========================================================
+  // タップ＆ドラッグ操作処理 (強力な磁石吸着・散らかり防止・ペナルティなし)
+  // =========================================================
+  function selectNewBaseItem(baseId) {
+    GameState.draggingPiece = null;
+    GameState.currentObj = new RepairableObject(baseId);
+    Sound.playPickup();
+    spawnBurst(WORK_CX, WORK_CY, 14, ['#74b9ff', '#ffeaa7', '#ffffff']);
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    Sound.unlock();
+    const pos = screenToWorld(e.clientX, e.clientY);
+    GameState.pointerPos = pos;
+    GameState.lastInputTime = performance.now();
+    GameState.idleSeconds = 0;
+    GameState.nextIdleChorusTime = 30;
+
+    // 1. 左パネル(直せる物10種)タップ判定
+    for (const slot of LEFT_SLOTS) {
+      if (pos.x >= slot.x && pos.x <= slot.x + slot.w && pos.y >= slot.y && pos.y <= slot.y + slot.h) {
+        selectNewBaseItem(slot.item.id);
+        return;
+      }
+    }
+
+    // 2. 右パネル(カラフルパーツ図鑑18種)タップ判定 (ぷるんと跳ねて楽しい音が鳴る)
+    for (const slot of RIGHT_SLOTS) {
+      if (pos.x >= slot.x && pos.x <= slot.x + slot.w && pos.y >= slot.y && pos.y <= slot.y + slot.h) {
+        slot.popAnim = 1.0;
+        Sound.playCreatureVoice(slot.part.voice, false);
+        return;
+      }
+    }
+
+    // 3. 上部コレクション棚の作品タップ判定 (大きく跳ねて鳴く)
+    for (let i = 0; i < GameState.shelfCollection.length; i++) {
+      const snap = GameState.shelfCollection[i];
+      if (!snap) continue;
+      const sp = getShelfSlotCoords(i);
+      if (Math.hypot(pos.x - sp.x, pos.y - sp.y) < 52) {
+        snap.jumpPulse = 1.0;
+        Sound.playCreatureVoice(snap.voiceStyle, false);
+        spawnNote(sp.x, sp.y - 34, '#ff6b81');
+        return;
+      }
+    }
+
+    // 4. 右下のパーツ溜まりガラス瓶タップ判定
+    if (
+      pos.x >= JAR_BOX.x && pos.x <= JAR_BOX.x + JAR_BOX.w
+      && pos.y >= JAR_BOX.y && pos.y <= JAR_BOX.y + JAR_BOX.h
+    ) {
+      GameState.jarParts.forEach(jp => { jp.bounce = 1.0; });
+      Sound.playPickup();
+      return;
+    }
+
+    // 5. 作業台のオブジェクト操作
+    const obj = GameState.currentObj;
+    if (obj) {
+      if (obj.state === 'BROKEN' && !GameState.draggingPiece) {
+        let best = null;
+        let bestDist = 96;
+        obj.pieces.forEach(p => {
+          if (!p.attached && !p.snapping) {
+            const d = Math.hypot(pos.x - p.x, pos.y - p.y);
+            if (d < bestDist) {
+              bestDist = d;
+              best = p;
+            }
+          }
+        });
+        if (best) {
+          GameState.draggingPiece = best;
+          GameState.activePointerId = e.pointerId;
+          best.x = pos.x;
+          best.y = pos.y;
+          Sound.playPickup();
+          try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+          return;
+        }
+      } else if (obj.state === 'INTACT') {
+        if (Math.hypot(pos.x - WORK_CX, pos.y - WORK_CY) < 154) {
+          obj.shatter();
+          return;
+        }
+      }
+    }
+
+    // 6. 背景の飾りタップ反応
+    Decor.tryTapDecor(pos.x, pos.y);
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    e.preventDefault();
+    const pos = screenToWorld(e.clientX, e.clientY);
+    GameState.pointerPos = pos;
+
+    if (GameState.draggingPiece && e.pointerId === GameState.activePointerId) {
+      GameState.lastInputTime = performance.now();
+      GameState.idleSeconds = 0;
+      const p = GameState.draggingPiece;
+      p.x = Math.max(195, Math.min(945, pos.x));
+      p.y = Math.max(155, Math.min(755, pos.y));
+
+      // 近づけるだけでスッと気持ちよく磁石吸着！(半径92px以内、または中央ガイド輪に近づいたら自動吸着)
+      const tx = WORK_CX + p.centroidX;
+      const ty = WORK_CY + p.centroidY;
+      if (Math.hypot(p.x - tx, p.y - ty) < 92) {
+        const obj = GameState.currentObj;
+        GameState.draggingPiece = null;
+        GameState.activePointerId = null;
+        obj.startMagnetSnap(p);
+      }
+    }
+  }, { passive: false });
+
+  function finishDrag(e) {
+    if (!GameState.draggingPiece || e.pointerId !== GameState.activePointerId) return;
+    const p = GameState.draggingPiece;
+    const obj = GameState.currentObj;
+    GameState.draggingPiece = null;
+    GameState.activePointerId = null;
+
+    if (!obj || obj.state !== 'BROKEN') return;
+
+    const tx = WORK_CX + p.centroidX;
+    const ty = WORK_CY + p.centroidY;
+    const distToExact = Math.hypot(p.x - tx, p.y - ty);
+    const distToCenter = Math.hypot(p.x - WORK_CX, p.y - WORK_CY);
+
+    // 5歳児が中央の輪の近くに持ってきて指を離せば必ず気持ちよく磁石吸着し、外で離しても整列位置へ綺麗に戻る
+    if (distToExact < 145 || distToCenter < 155) {
+      obj.startMagnetSnap(p);
+    } else {
+      Sound.playBounceReturn();
+    }
+  }
+
+  canvas.addEventListener('pointerup', finishDrag);
+  canvas.addEventListener('pointercancel', finishDrag);
+
+  // =========================================================
+  // 初期状態セットアップとメインループ (30秒以上無操作でも動き続ける世界)
+  // =========================================================
+  createStarterShelfSamples();
+  GameState.currentObj = new RepairableObject('cup');
+
+  let prevTime = performance.now();
+
+  function mainLoop(now) {
+    const dt = Math.min(0.05, (now - prevTime) / 1000);
+    prevTime = now;
+    GameState.worldTime += dt;
+    const t = GameState.worldTime;
+
+    // 30秒以上無操作でも直した物や棚のコレクションが動いたり鳴いたりする自律ワールド
+    GameState.idleSeconds = (now - GameState.lastInputTime) / 1000;
+    if (GameState.idleSeconds >= GameState.nextIdleChorusTime) {
+      GameState.nextIdleChorusTime += 5.0 + Math.random() * 3.5;
+      const cur = GameState.currentObj;
+      if (cur && cur.state === 'INTACT') {
+        cur.idleNudge = 1.0;
+        if (cur.stage >= 2) cur.sing(true);
+      }
+      if (GameState.shelfCollection.length > 0) {
+        const idx = Math.floor(Math.random() * GameState.shelfCollection.length);
+        const snap = GameState.shelfCollection[idx];
+        if (snap) {
+          const sp = getShelfSlotCoords(idx);
+          snap.jumpPulse = 1.0;
+          Sound.playCreatureVoice(snap.voiceStyle, true);
+          spawnNote(sp.x, sp.y - 30, '#2ed573');
+        }
+      }
+    }
+
+    if (GameState.gaugePulse > 0) GameState.gaugePulse = Math.max(0, GameState.gaugePulse - dt * 2);
+    RIGHT_SLOTS.forEach(s => {
+      if (s.popAnim > 0) s.popAnim = Math.max(0, s.popAnim - dt * 2.5);
+    });
+    GameState.jarParts.forEach(jp => {
+      if (jp.bounce > 0) jp.bounce = Math.max(0, jp.bounce - dt * 2.8);
+    });
+    GameState.shelfCollection.forEach(snap => {
+      if (!snap) return;
+      if (snap.jumpPulse > 0) snap.jumpPulse = Math.max(0, snap.jumpPulse - dt * 2.2);
+      if (snap.arrivePop > 0) snap.arrivePop = Math.max(0, snap.arrivePop - dt * 2.0);
+    });
+
+    Decor.update(dt, t);
+    if (GameState.currentObj) {
+      GameState.currentObj.update(dt, t);
+    }
+
+    // === 描画 ===
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // 1. 工房背景と20種の飾り＆スリムなコレクション棚枠
+    Decor.drawBackgroundAndDecor(ctx, t);
+
+    // 2. 上部コレクション棚・左セレクター・右の大型カラフルパーツ図鑑・4段階メダル
+    drawUIAndCollections(ctx, t);
+
+    // 3. 中央の修理オブジェクト / 光る輪ガイド＆破片
+    if (GameState.currentObj) {
+      GameState.currentObj.draw(ctx, t);
+    }
+
+    // 4. 変身スターバースト・連鎖稲妻・音符・飛行アイコン
+    updateAndDrawEffects(ctx, dt, t);
+
+    // 5. 非言語おててガイド
+    drawNonVerbalGuide(ctx, t);
+
+    ctx.restore();
+
+    requestAnimationFrame(mainLoop);
+  }
+
+  requestAnimationFrame(mainLoop);
+})();
+</script>
+</body>
+</html>
