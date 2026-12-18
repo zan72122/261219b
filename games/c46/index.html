@@ -1,0 +1,1892 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>あしあと だけ あるく</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #231f33;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  // iPad横画面 3:2 基準の論理座標
+  const W = 1200;
+  const H = 800;
+  const WALL_H = 112;
+  const MAX_FOOTPRINTS = 72; // 最大60個以上残る足跡コレクション
+
+  let dpr = 1;
+  let viewScale = 1;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const sw = window.innerWidth;
+    const sh = window.innerHeight;
+    canvas.width = Math.floor(sw * dpr);
+    canvas.height = Math.floor(sh * dpr);
+    viewScale = Math.min(sw / W, sh / H);
+    offsetX = (sw - W * viewScale) * 0.5;
+    offsetY = (sh - H * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function screenToWorld(sx, sy) {
+    return {
+      x: (sx - offsetX) / viewScale,
+      y: (sy - offsetY) / viewScale
+    };
+  }
+
+  // --- WebAudio 効果音（外部リソースなし・優しい音量） ---
+  const SFX = {
+    ctx: null,
+    init() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) this.ctx = new AC();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    },
+    step(wetness, layerCount) {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      try {
+        const isRainbow = layerCount >= 5;
+        const t = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = isRainbow ? 'triangle' : 'sine';
+        const base = 195 + wetness * 170 + layerCount * 18 + (Math.random() * 25);
+        osc.frequency.setValueAtTime(base, t);
+        osc.frequency.exponentialRampToValueAtTime(base * (wetness > 0.35 ? 1.32 : 0.75), t + 0.075);
+        gain.gain.setValueAtTime(0.032 + wetness * 0.045, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.09);
+      } catch (e) {}
+    },
+    splash(layerCount) {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      try {
+        const t = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        const f0 = 280 + Math.min(layerCount, 7) * 52;
+        osc.frequency.setValueAtTime(f0, t);
+        osc.frequency.exponentialRampToValueAtTime(f0 * 1.95, t + 0.15);
+        gain.gain.setValueAtTime(0.10, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.17);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.18);
+
+        if (layerCount >= 5) {
+          // 虹色に到達したときのキラキラ和音
+          [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+            const o2 = this.ctx.createOscillator();
+            const g2 = this.ctx.createGain();
+            o2.type = 'triangle';
+            o2.frequency.setValueAtTime(freq, t + idx * 0.04);
+            g2.gain.setValueAtTime(0.05, t + idx * 0.04);
+            g2.gain.exponentialRampToValueAtTime(0.001, t + idx * 0.04 + 0.22);
+            o2.connect(g2);
+            g2.connect(this.ctx.destination);
+            o2.start(t + idx * 0.04);
+            o2.stop(t + idx * 0.04 + 0.23);
+          });
+        }
+      } catch (e) {}
+    },
+    chainNote(idx) {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      try {
+        const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+        const freq = notes[idx % notes.length];
+        const t = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.05, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.17);
+      } catch (e) {}
+    },
+    giantStomp() {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      try {
+        const t = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(110, t);
+        osc.frequency.exponentialRampToValueAtTime(40, t + 0.22);
+        gain.gain.setValueAtTime(0.11, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.25);
+      } catch (e) {}
+    },
+    stunBoing() {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      try {
+        const t = this.ctx.currentTime;
+        [349.23, 523.25, 783.99].forEach((f, i) => {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f, t + i * 0.045);
+          osc.frequency.exponentialRampToValueAtTime(f * 1.22, t + i * 0.045 + 0.14);
+          gain.gain.setValueAtTime(0.085, t + i * 0.045);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.045 + 0.16);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(t + i * 0.045);
+          osc.stop(t + i * 0.045 + 0.17);
+        });
+      } catch (e) {}
+    },
+    phaseChime() {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      try {
+        const t = this.ctx.currentTime;
+        [440, 554.37, 659.25, 880].forEach((f, i) => {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(f, t + i * 0.08);
+          gain.gain.setValueAtTime(0.04, t + i * 0.08);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.08 + 0.4);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(t + i * 0.08);
+          osc.stop(t + i * 0.08 + 0.42);
+        });
+      } catch (e) {}
+    }
+  };
+
+  // --- 30秒の遊びでも段階変化と蓄積がしっかり見えるテンポ (1周36秒 = 各段階9秒) ---
+  const CYCLE_DURATION = 36;
+  const PHASES = [
+    {
+      // 0: 朝の白い部屋
+      floorBase: [247, 245, 240],
+      plankLine: 'rgba(205, 196, 182, 0.45)',
+      wallTop: '#f7f9fc',
+      wallBot: '#e5ebf2',
+      sky: '#bde7ff',
+      beam: 'rgba(255, 255, 245, 0.34)',
+      ambient: 'rgba(255, 255, 255, 0.06)',
+      shadowX: 15,
+      shadowY: 13,
+      shadowCol: 'rgba(130, 145, 165, 0.17)'
+    },
+    {
+      // 1: 昼の色とりどりの部屋
+      floorBase: [246, 234, 210],
+      plankLine: 'rgba(198, 170, 132, 0.45)',
+      wallTop: '#fff7e5',
+      wallBot: '#ffe5bc',
+      sky: '#5cc8ff',
+      beam: 'rgba(255, 244, 180, 0.28)',
+      ambient: 'rgba(255, 225, 140, 0.07)',
+      shadowX: 6,
+      shadowY: 10,
+      shadowCol: 'rgba(120, 95, 65, 0.19)'
+    },
+    {
+      // 2: 夕方の影の長い部屋
+      floorBase: [235, 192, 154],
+      plankLine: 'rgba(165, 112, 78, 0.46)',
+      wallTop: '#ffd2a8',
+      wallBot: '#f09e6e',
+      sky: '#ff7e47',
+      beam: 'rgba(255, 160, 75, 0.28)',
+      ambient: 'rgba(235, 110, 45, 0.14)',
+      shadowX: 80,
+      shadowY: 25,
+      shadowCol: 'rgba(72, 42, 68, 0.30)'
+    },
+    {
+      // 3: 夜の月明かりの部屋
+      floorBase: [86, 102, 146],
+      plankLine: 'rgba(44, 56, 92, 0.55)',
+      wallTop: '#2f3a60',
+      wallBot: '#222b4a',
+      sky: '#10172e',
+      beam: 'rgba(165, 220, 255, 0.22)',
+      ambient: 'rgba(18, 30, 70, 0.28)',
+      shadowX: -24,
+      shadowY: 18,
+      shadowCol: 'rgba(14, 18, 38, 0.38)'
+    }
+  ];
+
+  // --- 家具 12個 (10個以上) ---
+  const FURNITURE = [
+    { id: 'bed', type: 'rect', x: 48, y: 136, w: 162, h: 108, r: 16, col: '#ff9ebb', sub: '#fff5f8' },
+    { id: 'nightstand', type: 'rect', x: 224, y: 132, w: 56, h: 52, r: 10, col: '#c89b6e', sub: '#e5be94' },
+    { id: 'desk', type: 'rect', x: 468, y: 128, w: 156, h: 62, r: 10, col: '#b98556', sub: '#d8a878' },
+    { id: 'chair', type: 'rect', x: 522, y: 198, w: 48, h: 42, r: 10, col: '#5cb8e4', sub: '#8ad4f5' },
+    { id: 'bookshelf', type: 'rect', x: 832, y: 124, w: 154, h: 52, r: 8, col: '#9c6b43', sub: '#f4d35e' },
+    { id: 'plant', type: 'circle', x: 1098, y: 174, rad: 36, col: '#4caf50', sub: '#c97a53' },
+    { id: 'sofa', type: 'rect', x: 1062, y: 358, w: 88, h: 176, r: 20, col: '#ffb347', sub: '#ffd285' },
+    { id: 'coffeetable', type: 'rect', x: 960, y: 404, w: 66, h: 92, r: 14, col: '#d4a373', sub: '#faedcd' },
+    { id: 'toychest', type: 'rect', x: 58, y: 642, w: 128, h: 74, r: 14, col: '#6ec6ca', sub: '#ffd166' },
+    { id: 'piano', type: 'rect', x: 432, y: 704, w: 162, h: 60, r: 10, col: '#4a4e69', sub: '#ffffff' },
+    { id: 'easel', type: 'rect', x: 770, y: 684, w: 82, h: 64, r: 12, col: '#dda15e', sub: '#fefae0' },
+    { id: 'catbed', type: 'circle', x: 1088, y: 696, rad: 42, col: '#b388eb', sub: '#e0c3fc' }
+  ];
+
+  // --- 飾り 21個 (15個以上) ---
+  const DECORATIONS = [
+    { kind: 'window', x: 315, y: 66, w: 118, h: 42 },
+    { kind: 'window', x: 765, y: 66, w: 118, h: 42 },
+    { kind: 'clock', x: 600, y: 84, r: 22 },
+    { kind: 'garland', x1: 58, y1: 68, x2: 280, y2: 72 },
+    { kind: 'garland', x1: 910, y1: 72, x2: 1140, y2: 68 },
+    { kind: 'frame', x: 662, y: 68, w: 52, h: 38 },
+    { kind: 'rugRound', x: 335, y: 428, r: 84, col1: '#fff3d6', col2: '#ffdba8' },
+    { kind: 'rugStar', x: 745, y: 356, r: 72, col1: '#e6f4d2', col2: '#bcebd9' },
+    { kind: 'crayons', x: 642, y: 184, c1: '#ff4d6d', c2: '#ffd166' },
+    { kind: 'crayons', x: 735, y: 662, c1: '#1982c4', c2: '#8ac926' },
+    { kind: 'palette', x: 876, y: 712 },
+    { kind: 'brush', x: 914, y: 734 },
+    { kind: 'sketchbook', x: 418, y: 214 },
+    { kind: 'teddy', x: 100, y: 174 },
+    { kind: 'duck', x: 328, y: 292 },
+    { kind: 'paperplane', x: 640, y: 526 },
+    { kind: 'yarn', x: 1018, y: 700 },
+    { kind: 'slippers', x: 206, y: 262 },
+    { kind: 'blocks', x: 212, y: 684 },
+    { kind: 'vase', x: 993, y: 450 },
+    { kind: 'leaves', x: 1048, y: 214 }
+  ];
+
+  // --- 平たく広がった液体の水たまり・絵の具・泥 16か所 (常時12か所以上、段階ごとに最大16か所) ---
+  // rimColor: 液体の光る濡れた縁の色
+  const PUDDLES = [
+    // 常時12か所
+    { id: 0, x: 290, y: 296, rx: 48, ry: 31, color: '#2ec4ff', rim: '#bff0ff', kind: 'water', minPhase: 0, wobble: 0, seed: 0.4 },
+    { id: 1, x: 600, y: 292, rx: 46, ry: 30, color: '#ff4d6d', rim: '#ffc2ce', kind: 'paint', minPhase: 0, wobble: 0, seed: 1.1 },
+    { id: 2, x: 882, y: 264, rx: 47, ry: 30, color: '#ffc300', rim: '#fff0ad', kind: 'paint', minPhase: 0, wobble: 0, seed: 2.0 },
+    { id: 3, x: 164, y: 386, rx: 49, ry: 32, color: '#38bdf8', rim: '#c7f2ff', kind: 'water', minPhase: 0, wobble: 0, seed: 2.7 },
+    { id: 4, x: 466, y: 404, rx: 46, ry: 30, color: '#70e000', rim: '#d9ffad', kind: 'paint', minPhase: 0, wobble: 0, seed: 3.5 },
+    { id: 5, x: 756, y: 488, rx: 49, ry: 32, color: '#2ec4ff', rim: '#c2f3ff', kind: 'water', minPhase: 0, wobble: 0, seed: 4.1 },
+    { id: 6, x: 1018, y: 274, rx: 46, ry: 30, color: '#9c6644', rim: '#e6ccb2', kind: 'mud', minPhase: 0, wobble: 0, seed: 4.9 },
+    { id: 7, x: 276, y: 562, rx: 47, ry: 30, color: '#ff70a6', rim: '#ffd1e3', kind: 'paint', minPhase: 0, wobble: 0, seed: 5.5 },
+    { id: 8, x: 586, y: 574, rx: 49, ry: 32, color: '#38bdf8', rim: '#c7f2ff', kind: 'water', minPhase: 0, wobble: 0, seed: 6.2 },
+    { id: 9, x: 894, y: 592, rx: 46, ry: 30, color: '#3a86ff', rim: '#bdd6ff', kind: 'paint', minPhase: 0, wobble: 0, seed: 0.8 },
+    { id: 10, x: 356, y: 710, rx: 46, ry: 29, color: '#8d5524', rim: '#ddb892', kind: 'mud', minPhase: 0, wobble: 0, seed: 1.7 },
+    { id: 11, x: 676, y: 706, rx: 46, ry: 30, color: '#ff8500', rim: '#ffd6a5', kind: 'paint', minPhase: 0, wobble: 0, seed: 2.9 },
+    // 昼(1)から登場 (+2)
+    { id: 12, x: 446, y: 262, rx: 45, ry: 29, color: '#9b5de5', rim: '#e5d1ff', kind: 'paint', minPhase: 1, wobble: 0, seed: 3.8 },
+    { id: 13, x: 966, y: 702, rx: 45, ry: 29, color: '#00dfd8', rim: '#bdfef9', kind: 'bubble', minPhase: 1, wobble: 0, seed: 4.4 },
+    // 夕方(2)から登場 (+1)
+    { id: 14, x: 148, y: 522, rx: 47, ry: 30, color: '#c97b32', rim: '#f7d9b9', kind: 'mud', minPhase: 2, wobble: 0, seed: 5.1 },
+    // 夜(3)に登場 (+1)
+    { id: 15, x: 616, y: 432, rx: 50, ry: 32, color: '#56cfe1', rim: '#d8f9ff', kind: 'star', minPhase: 3, wobble: 0, seed: 5.9 }
+  ];
+
+  // --- ゲーム状態 ---
+  let worldTime = 1.0;
+  let currentPhase = 0;
+  let cameraShake = 0;
+  let printIdCounter = 1;
+
+  // 姿の見えない自分の生き物（足跡だけが見える）
+  const walker = {
+    x: 470,
+    y: 455,
+    angle: -0.2,
+    moisture: 1.0,             // 足跡の濃さ
+    stepAccum: 0,
+    nextSide: -1,              // -1: 左足, +1: 右足（必ず左右交互に1つずつ残る）
+    colorLayers: ['#2ec4ff'],  // 踏んだ色の層（最大7層まで足跡の縞として重なり虹色に近づく）
+    lastPuddleId: -1,
+    lastPuddleCooldown: 0,
+    idleHopTimer: 0
+  };
+
+  // 床に残る足跡コレクション（最大72個）
+  const footprints = [];
+
+  // 連鎖波紋・連鎖光アーク・パーティクル
+  const ripples = [];
+  const chainArcs = [];
+  const particles = [];
+
+  // 段階ごとの動く障害物
+  const toyTrain = { t: 0 };
+  const shadowClouds = [
+    { x: 380, y: 348, vx: 26, r: 40 },
+    { x: 740, y: 544, vx: -24, r: 44 }
+  ];
+  const nightOrbs = [
+    { x: 340, y: 486, vx: 54, vy: 38, r: 26 },
+    { x: 820, y: 336, vx: -50, vy: 42, r: 26 }
+  ];
+
+  // 部屋の隅から近づく巨大な足跡（大きな足裏1つずつ交互に歩く）
+  const CORNERS = [
+    { x: 95, y: 285 },
+    { x: 1105, y: 265 },
+    { x: 95, y: 742 },
+    { x: 1105, y: 748 }
+  ];
+
+  const giants = [
+    createGiant(1, 0.8),
+    createGiant(2, 9.0)
+  ];
+
+  function createGiant(cornerIdx, delay) {
+    const c = CORNERS[cornerIdx % CORNERS.length];
+    return {
+      x: c.x,
+      y: c.y,
+      angle: Math.atan2(430 - c.y, 600 - c.x),
+      stepTimer: 0,
+      nextSide: -1, // 左足・右足を交互に1つずつ踏む
+      stunTimer: 0,
+      spawnDelay: delay,
+      prints: []
+    };
+  }
+
+  // ポインター操作
+  const pointer = {
+    active: false,
+    id: null,
+    x: walker.x,
+    y: walker.y,
+    hasInteracted: false
+  };
+
+  // 左右交互に1つずつ、くっきり離れて足裏スタンプを残す
+  const STEP_STRIDE = 46;     // 前後が重ならない十分な歩幅
+  const STEP_LATERAL = 17;    // 左足と右足の明確な左右幅
+
+  function stampPlayerFootprint(silent) {
+    const side = walker.nextSide;
+    walker.nextSide *= -1; // 次は必ず反対の足
+
+    const perp = walker.angle + Math.PI * 0.5;
+    const fx = walker.x + Math.cos(perp) * STEP_LATERAL * side;
+    const fy = walker.y + Math.sin(perp) * STEP_LATERAL * side;
+
+    // わずかに外股に開くと左右の足裏らしさが際立つ
+    const footAngle = walker.angle + side * 0.09;
+    const isRainbow = walker.colorLayers.length >= 5;
+    const alpha = Math.max(0.14, Math.min(1.0, 0.14 + walker.moisture * 0.86));
+
+    const fp = {
+      id: printIdCounter++,
+      x: fx,
+      y: fy,
+      angle: footAngle,
+      side, // -1: 左足, +1: 右足
+      colors: walker.colorLayers.slice(-7),
+      alpha,
+      pop: 1.0,
+      rainbow: isRainbow
+    };
+
+    footprints.push(fp);
+    if (footprints.length > MAX_FOOTPRINTS) {
+      footprints.shift();
+    }
+
+    if (!silent) {
+      SFX.step(walker.moisture, walker.colorLayers.length);
+      if (isRainbow || walker.moisture > 0.65) {
+        const col = walker.colorLayers[walker.colorLayers.length - 1];
+        spawnParticles(fx, fy, col, isRainbow ? 6 : 3, isRainbow ? 'star' : 'drop');
+      }
+    }
+  }
+
+  // 開始直後から「左右交互の足裏」が見えるように4歩並べておく
+  function seedInitialFootprints() {
+    for (let i = 0; i < 4; i++) {
+      walker.x += Math.cos(walker.angle) * STEP_STRIDE;
+      walker.y += Math.sin(walker.angle) * STEP_STRIDE;
+      stampPlayerFootprint(true);
+    }
+  }
+  seedInitialFootprints();
+
+  function spawnParticles(x, y, color, count, kind) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 28 + Math.random() * 88;
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        r: kind === 'star' ? 5 + Math.random() * 3.5 : 3 + Math.random() * 3.5,
+        color,
+        life: 1.0,
+        decay: 1.25 + Math.random() * 0.85,
+        kind
+      });
+    }
+  }
+
+  // --- 巨大な足跡のタップ判定（足止め） ---
+  function hitTestGiant(wx, wy) {
+    for (const g of giants) {
+      if (g.spawnDelay > 0) continue;
+      if (Math.hypot(wx - g.x, wy - g.y) < 96) return g;
+      for (let i = g.prints.length - 1; i >= Math.max(0, g.prints.length - 3); i--) {
+        const gp = g.prints[i];
+        if (gp.alpha > 0.2 && Math.hypot(wx - gp.x, wy - gp.y) < 92) {
+          return g;
+        }
+      }
+    }
+    return null;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    SFX.init();
+    const pos = screenToWorld(e.clientX, e.clientY);
+    pointer.hasInteracted = true;
+
+    const hitG = hitTestGiant(pos.x, pos.y);
+    if (hitG) {
+      hitG.stunTimer = 5.2;
+      SFX.stunBoing();
+      const sx = hitG.prints.length ? hitG.prints[hitG.prints.length - 1].x : hitG.x;
+      const sy = hitG.prints.length ? hitG.prints[hitG.prints.length - 1].y : hitG.y;
+      spawnParticles(sx, sy, '#ffd166', 15, 'star');
+      hitG.x -= Math.cos(hitG.angle) * 30;
+      hitG.y -= Math.sin(hitG.angle) * 30;
+      return;
+    }
+
+    if (!pointer.active) {
+      pointer.active = true;
+      pointer.id = e.pointerId;
+      pointer.x = pos.x;
+      pointer.y = pos.y;
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    e.preventDefault();
+    if (pointer.active && e.pointerId === pointer.id) {
+      const pos = screenToWorld(e.clientX, e.clientY);
+      pointer.x = pos.x;
+      pointer.y = pos.y;
+    }
+  }, { passive: false });
+
+  function endPointer(e) {
+    if (pointer.active && e.pointerId === pointer.id) {
+      pointer.active = false;
+      pointer.id = null;
+    }
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+
+  // --- 壁・家具・段階別障害物の衝突押し出し ---
+  function resolveRoomCollision(ent, radius) {
+    ent.x = Math.max(46 + radius, Math.min(W - 46 - radius, ent.x));
+    ent.y = Math.max(WALL_H + 22 + radius, Math.min(H - 30 - radius, ent.y));
+
+    for (const f of FURNITURE) {
+      if (f.type === 'circle') {
+        const dx = ent.x - f.x;
+        const dy = ent.y - f.y;
+        const d = Math.hypot(dx, dy) || 0.01;
+        const minD = f.rad + radius;
+        if (d < minD) {
+          ent.x = f.x + (dx / d) * minD;
+          ent.y = f.y + (dy / d) * minD;
+        }
+      } else {
+        const cx = Math.max(f.x, Math.min(f.x + f.w, ent.x));
+        const cy = Math.max(f.y, Math.min(f.y + f.h, ent.y));
+        const dx = ent.x - cx;
+        const dy = ent.y - cy;
+        const d = Math.hypot(dx, dy);
+        if (d < radius) {
+          if (d > 0.001) {
+            ent.x = cx + (dx / d) * radius;
+            ent.y = cy + (dy / d) * radius;
+          } else {
+            const dl = ent.x - f.x;
+            const dr = (f.x + f.w) - ent.x;
+            const dt = ent.y - f.y;
+            const db = (f.y + f.h) - ent.y;
+            const m = Math.min(dl, dr, dt, db);
+            if (m === dl) ent.x = f.x - radius;
+            else if (m === dr) ent.x = f.x + f.w + radius;
+            else if (m === dt) ent.y = f.y - radius;
+            else ent.y = f.y + f.h + radius;
+          }
+        }
+      }
+    }
+
+    if (currentPhase >= 1) {
+      for (const c of getTrainCars()) {
+        const dx = ent.x - c.x;
+        const dy = ent.y - c.y;
+        const d = Math.hypot(dx, dy) || 0.01;
+        const minD = 20 + radius;
+        if (d < minD) {
+          ent.x = c.x + (dx / d) * minD;
+          ent.y = c.y + (dy / d) * minD;
+        }
+      }
+    }
+    if (currentPhase === 3) {
+      for (const orb of nightOrbs) {
+        const dx = ent.x - orb.x;
+        const dy = ent.y - orb.y;
+        const d = Math.hypot(dx, dy) || 0.01;
+        const minD = orb.r + radius;
+        if (d < minD) {
+          ent.x = orb.x + (dx / d) * minD;
+          ent.y = orb.y + (dy / d) * minD;
+        }
+      }
+    }
+  }
+
+  function getTrainCars() {
+    const cars = [];
+    for (let i = 0; i < 3; i++) {
+      const a = toyTrain.t - i * 0.24;
+      cars.push({
+        x: 600 + Math.cos(a) * 195,
+        y: 452 + Math.sin(a) * 114,
+        col: i === 0 ? '#ff4d6d' : (i === 1 ? '#ffc300' : '#2ec4ff')
+      });
+    }
+    return cars;
+  }
+
+  // --- 水たまり・絵の具・泥を踏んだときの色の層蓄積＆連鎖処理 ---
+  function checkPuddleStep(dt) {
+    if (walker.lastPuddleCooldown > 0) walker.lastPuddleCooldown -= dt;
+
+    for (const p of PUDDLES) {
+      if (p.minPhase > currentPhase) continue;
+      if (p.wobble > 0) p.wobble = Math.max(0, p.wobble - dt * 2.4);
+
+      // 平たい楕円水たまりの判定
+      const nx = (walker.x - p.x) / (p.rx + 10);
+      const ny = (walker.y - p.y) / (p.ry + 10);
+      if (nx * nx + ny * ny <= 1.0 && (walker.lastPuddleId !== p.id || walker.lastPuddleCooldown <= 0)) {
+        walker.lastPuddleId = p.id;
+        walker.lastPuddleCooldown = 0.52;
+        walker.moisture = 1.0;
+        p.wobble = 1.0;
+
+        // 色の層を追加（異なる色を踏むたびに足裏のストライプ層が増えて虹色に近づく！）
+        const existingIdx = walker.colorLayers.indexOf(p.color);
+        if (existingIdx !== -1) {
+          // 既に持っている色は一番新しい層（つま先側）へ移動して強調
+          walker.colorLayers.splice(existingIdx, 1);
+        }
+        walker.colorLayers.push(p.color);
+        if (walker.colorLayers.length > 7) {
+          walker.colorLayers.shift();
+        }
+
+        // 踏んだ瞬間にその場で濃い新しい色層の足跡を1歩くっきり残す（30秒でもすぐ変化が見える）
+        if (walker.stepAccum > 14) {
+          walker.stepAccum = 0;
+          stampPlayerFootprint(false);
+        }
+
+        SFX.splash(walker.colorLayers.length);
+        spawnParticles(p.x, p.y, p.color, 14, p.kind === 'star' ? 'star' : 'drop');
+
+        // 連鎖：水たまりから波紋が広がり、近くの足跡も濃く鮮やかになる
+        ripples.push({
+          x: p.x,
+          y: p.y,
+          r: 18,
+          maxR: 265,
+          color: p.color,
+          hitIds: new Set(),
+          noteIdx: 0
+        });
+      }
+    }
+  }
+
+  // --- フレーム更新 ---
+  function update(dt) {
+    worldTime += dt;
+    const cyclePos = (worldTime % CYCLE_DURATION) / CYCLE_DURATION;
+    const nextPhase = Math.floor(cyclePos * 4) % 4;
+    if (nextPhase !== currentPhase) {
+      currentPhase = nextPhase;
+      SFX.phaseChime();
+    }
+
+    if (cameraShake > 0) cameraShake = Math.max(0, cameraShake - dt * 12);
+
+    toyTrain.t += dt * 0.72;
+    if (currentPhase === 2) {
+      for (const sc of shadowClouds) {
+        sc.x += sc.vx * dt;
+        if (sc.x > W - 120 || sc.x < 120) sc.vx *= -1;
+      }
+    }
+    if (currentPhase === 3) {
+      for (const orb of nightOrbs) {
+        orb.x += orb.vx * dt;
+        orb.y += orb.vy * dt;
+        if (orb.x < 110 || orb.x > W - 110) orb.vx *= -1;
+        if (orb.y < WALL_H + 60 || orb.y > H - 70) orb.vy *= -1;
+      }
+    }
+
+    if (currentPhase === 3 && Math.random() < dt * 4.0) {
+      particles.push({
+        x: 80 + Math.random() * (W - 160),
+        y: WALL_H + 40 + Math.random() * (H - WALL_H - 80),
+        vx: (Math.random() - 0.5) * 14,
+        vy: -8 - Math.random() * 12,
+        r: 2.5 + Math.random() * 2.5,
+        color: '#fef08a',
+        life: 1.0,
+        decay: 0.45,
+        kind: 'glow'
+      });
+    }
+
+    // 自分の足跡のドラッグ誘導歩行
+    if (pointer.active) {
+      const dx = pointer.x - walker.x;
+      const dy = pointer.y - walker.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 10) {
+        const targetAngle = Math.atan2(dy, dx);
+        let diff = targetAngle - walker.angle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        walker.angle += diff * Math.min(1, dt * 15);
+
+        const speed = Math.min(285, 95 + dist * 2.3);
+        const stepMove = Math.min(dist, speed * dt);
+        walker.x += (dx / dist) * stepMove;
+        walker.y += (dy / dist) * stepMove;
+        resolveRoomCollision(walker, 20);
+
+        walker.stepAccum += stepMove;
+
+        // 乾いた床を歩き続けると少しずつ足跡が薄くなる
+        let dryRate = 0.0018;
+        if (currentPhase === 2) {
+          for (const sc of shadowClouds) {
+            if (Math.hypot(walker.x - sc.x, walker.y - sc.y) < sc.r + 14) {
+              dryRate = 0.0042;
+            }
+          }
+        }
+        walker.moisture = Math.max(0.06, walker.moisture - stepMove * dryRate);
+
+        // 歩幅ごとに左右交互に1つずつ足裏を残す
+        if (walker.stepAccum >= STEP_STRIDE) {
+          walker.stepAccum -= STEP_STRIDE;
+          stampPlayerFootprint(false);
+        }
+      }
+      walker.idleHopTimer = 0;
+    } else {
+      // 放置中もときどき自分で1歩ずつトコトコ歩いて世界が生きているのを見せる
+      walker.idleHopTimer += dt;
+      if (walker.idleHopTimer > 3.2) {
+        walker.idleHopTimer = 0;
+        walker.angle += (Math.random() - 0.5) * 0.6;
+        walker.x += Math.cos(walker.angle) * STEP_STRIDE;
+        walker.y += Math.sin(walker.angle) * STEP_STRIDE;
+        resolveRoomCollision(walker, 20);
+        stampPlayerFootprint(false);
+      }
+    }
+
+    checkPuddleStep(dt);
+
+    // 連鎖波紋の更新（近くの足跡が濃くなり、さらに隣の足跡へも光が連鎖）
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const rp = ripples[i];
+      rp.r += dt * 330;
+
+      for (const fp of footprints) {
+        if (rp.hitIds.has(fp.id)) continue;
+        const d = Math.hypot(fp.x - rp.x, fp.y - rp.y);
+        if (d <= rp.r) {
+          rp.hitIds.add(fp.id);
+          const prevAlpha = fp.alpha;
+          fp.alpha = Math.min(1.0, fp.alpha + 0.42);
+          fp.pop = 1.0;
+
+          if (rp.noteIdx < 6 && fp.alpha > prevAlpha + 0.03) {
+            SFX.chainNote(rp.noteIdx++);
+          }
+
+          for (const nb of footprints) {
+            if (nb.id !== fp.id && !rp.hitIds.has(nb.id)) {
+              const nd = Math.hypot(nb.x - fp.x, nb.y - fp.y);
+              if (nd < 84) {
+                nb.alpha = Math.min(1.0, nb.alpha + 0.22);
+                nb.pop = 0.8;
+                chainArcs.push({
+                  x1: fp.x,
+                  y1: fp.y,
+                  x2: nb.x,
+                  y2: nb.y,
+                  color: rp.color,
+                  life: 1.0
+                });
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (rp.r >= rp.maxR) ripples.splice(i, 1);
+    }
+
+    for (let i = chainArcs.length - 1; i >= 0; i--) {
+      chainArcs[i].life -= dt * 2.4;
+      if (chainArcs[i].life <= 0) chainArcs.splice(i, 1);
+    }
+
+    for (const fp of footprints) {
+      if (fp.pop > 0) fp.pop = Math.max(0, fp.pop - dt * 3.0);
+    }
+
+    // 巨大な足跡の自律歩行（大きな足裏が左右交互に1歩ずつ近づく）
+    const activeGiantLimit = currentPhase >= 2 ? 2 : 1;
+    for (let gi = 0; gi < giants.length; gi++) {
+      const g = giants[gi];
+      for (let k = g.prints.length - 1; k >= 0; k--) {
+        g.prints[k].alpha -= dt * 0.11;
+        if (g.prints[k].alpha <= 0) g.prints.splice(k, 1);
+      }
+
+      if (gi >= activeGiantLimit) continue;
+      if (g.spawnDelay > 0) {
+        g.spawnDelay -= dt;
+        continue;
+      }
+      if (g.stunTimer > 0) {
+        g.stunTimer = Math.max(0, g.stunTimer - dt);
+        continue;
+      }
+
+      let tx = walker.x;
+      let ty = walker.y;
+      let bestScore = -1;
+      for (const fp of footprints) {
+        if (fp.alpha > 0.35) {
+          const d = Math.hypot(fp.x - g.x, fp.y - g.y);
+          const score = fp.alpha * 320 - d * 0.35;
+          if (score > bestScore) {
+            bestScore = score;
+            tx = fp.x;
+            ty = fp.y;
+          }
+        }
+      }
+
+      const targetA = Math.atan2(ty - g.y, tx - g.x);
+      let adiff = targetA - g.angle;
+      while (adiff > Math.PI) adiff -= Math.PI * 2;
+      while (adiff < -Math.PI) adiff += Math.PI * 2;
+      g.angle += adiff * Math.min(1, dt * 1.9);
+
+      const stepInterval = currentPhase >= 2 ? 0.95 : 1.12;
+      g.stepTimer += dt;
+      if (g.stepTimer >= stepInterval) {
+        g.stepTimer = 0;
+        // 巨大足裏同士が重なって塊に見えないよう、十分な歩幅(82px)と左右幅(34px)で1つずつ踏む
+        const stride = 82;
+        g.x += Math.cos(g.angle) * stride;
+        g.y += Math.sin(g.angle) * stride;
+        g.x = Math.max(85, Math.min(W - 85, g.x));
+        g.y = Math.max(WALL_H + 55, Math.min(H - 55, g.y));
+
+        const side = g.nextSide;
+        g.nextSide *= -1;
+        const perp = g.angle + Math.PI * 0.5;
+        const gx = g.x + Math.cos(perp) * 34 * side;
+        const gy = g.y + Math.sin(perp) * 34 * side;
+
+        g.prints.push({
+          x: gx,
+          y: gy,
+          angle: g.angle + side * 0.08,
+          side,
+          alpha: 0.94
+        });
+        if (g.prints.length > 5) g.prints.shift();
+
+        cameraShake = 2.5;
+        SFX.giantStomp();
+        spawnParticles(gx, gy, '#cbd5e1', 8, 'dust');
+
+        // 巨大な足跡に踏まれると近くの自分の足跡が薄くなる
+        for (let fi = footprints.length - 1; fi >= 0; fi--) {
+          const fp = footprints[fi];
+          const fd = Math.hypot(fp.x - gx, fp.y - gy);
+          if (fd < 94) {
+            const fade = (1 - fd / 94) * 0.58 + 0.16;
+            fp.alpha -= fade;
+            if (fp.alpha < 0.08) {
+              footprints.splice(fi, 1);
+            }
+          }
+        }
+      }
+    }
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const pt = particles[i];
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vx *= 0.94;
+      pt.vy *= 0.94;
+      pt.life -= pt.decay * dt;
+      if (pt.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  // --- 描画ヘルパー ---
+  function lerp(a, b, t) { return a + (b - a) * t; }
+
+  function getBlendedFloorColor() {
+    const cyclePos = ((worldTime % CYCLE_DURATION) / CYCLE_DURATION) * 4;
+    const idx = Math.floor(cyclePos) % 4;
+    const nxt = (idx + 1) % 4;
+    const f = cyclePos - Math.floor(cyclePos);
+    const blend = f > 0.78 ? (f - 0.78) / 0.22 : 0;
+    const c1 = PHASES[idx].floorBase;
+    const c2 = PHASES[nxt].floorBase;
+    return {
+      rgb: `rgb(${Math.round(lerp(c1[0], c2[0], blend))},${Math.round(lerp(c1[1], c2[1], blend))},${Math.round(lerp(c1[2], c2[2], blend))})`,
+      sx: lerp(PHASES[idx].shadowX, PHASES[nxt].shadowX, blend),
+      sy: lerp(PHASES[idx].shadowY, PHASES[nxt].shadowY, blend),
+      phaseObj: PHASES[idx]
+    };
+  }
+
+  function roundRectPath(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  // =========================================================================
+  // (1) & (4) はっきりした足裏の形（土踏まずのくびれ＋かかと＋5本指）＆色の縞レイヤー蓄積
+  // side: -1 = 左足（親指が右側/内側）, +1 = 右足（親指が左側/内側）
+  // =========================================================================
+  function traceHumanSoleAndToesPath(archDir) {
+    // archDir = +1 のとき右側が内側（土踏まずが大きくくびれ、右上に親指）
+    // 足裏本体（1つの滑らかなベジェ閉曲線で土踏まずのくびれとかかとを表現）
+    ctx.moveTo(0, -14.5);
+    // 前足部から内側（土踏まず側）へ
+    ctx.bezierCurveTo(
+      archDir * 10.5, -14.5,
+      archDir * 12.2, -5.5,
+      archDir * 6.2, 1.5
+    );
+    // 土踏まずのくびれから丸いかかとへ
+    ctx.bezierCurveTo(
+      archDir * 2.4, 6.2,
+      archDir * 7.8, 11.5,
+      archDir * 6.8, 16.5
+    );
+    ctx.bezierCurveTo(
+      archDir * 5.8, 21.0,
+      -archDir * 5.5, 21.0,
+      -archDir * 7.2, 16.0
+    );
+    // 外側ラインを通って小指付け根から前足部へ
+    ctx.bezierCurveTo(
+      -archDir * 9.2, 10.0,
+      -archDir * 11.2, -1.5,
+      -archDir * 10.5, -8.5
+    );
+    ctx.bezierCurveTo(
+      -archDir * 9.8, -13.5,
+      -archDir * 4.5, -14.5,
+      0, -14.5
+    );
+    ctx.closePath();
+
+    // 5本の足指（親指がいちばん大きく、小指に向かって順番に並ぶ）
+    const toes = [
+      { ix: 7.4,  y: -21.2, rx: 4.1, ry: 5.1, tilt: 0.10 },  // 親指
+      { ix: 2.0,  y: -22.2, rx: 2.8, ry: 3.8, tilt: 0.03 },  // 人差し指
+      { ix: -2.6, y: -21.3, rx: 2.5, ry: 3.4, tilt: -0.05 }, // 中指
+      { ix: -6.6, y: -19.5, rx: 2.3, ry: 3.0, tilt: -0.14 }, // 薬指
+      { ix: -10.0, y: -16.8, rx: 2.0, ry: 2.6, tilt: -0.24 } // 小指
+    ];
+    for (const t of toes) {
+      const tx = archDir * t.ix;
+      const rot = archDir * t.tilt;
+      ctx.moveTo(tx + t.rx, t.y);
+      ctx.ellipse(tx, t.y, t.rx, t.ry, rot, 0, Math.PI * 2);
+    }
+  }
+
+  function drawPlayerSoleFootprint(x, y, angle, side, colors, alpha, popScale, isRainbow, baseScale = 1.24) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle + Math.PI * 0.5);
+    const sc = baseScale * (1 + popScale * 0.22);
+    ctx.scale(sc, sc);
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+
+    // 左足(side=-1)は右側(+1)が土踏まず＆親指、右足(side=+1)は左側(-1)が土踏まず＆親指
+    const archDir = side === -1 ? 1 : -1;
+
+    // 5色以上重なって虹色に近づいた足跡のキラキラ光背
+    if (isRainbow) {
+      const hue = (worldTime * 140 + x * 0.5) % 360;
+      ctx.save();
+      ctx.fillStyle = `hsla(${hue}, 95%, 65%, 0.34)`;
+      ctx.beginPath();
+      ctx.ellipse(0, -1, 17, 27, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 足裏＋5本指のパスを作ってクリップし、踏んだ色の層をつま先→かかとの鮮やかな縞模様として塗り重ねる！
+    ctx.save();
+    ctx.beginPath();
+    traceHumanSoleAndToesPath(archDir);
+    ctx.clip();
+
+    const palette = colors && colors.length > 0 ? colors : ['#2ec4ff'];
+    const n = palette.length;
+    const minY = -27.5;
+    const maxY = 22.5;
+    const totalH = maxY - minY;
+
+    if (n === 1) {
+      ctx.fillStyle = palette[0];
+      ctx.fillRect(-20, minY, 40, totalH);
+    } else {
+      // 新しく踏んだ色がつま先側、前に踏んだ色がかかと側に層になって重なり、虹色へ近づくのがひと目でわかる
+      const bandH = totalH / n;
+      for (let i = 0; i < n; i++) {
+        // つま先側(上)に最新の色が来るように並べる
+        const col = palette[n - 1 - i];
+        const by = minY + i * bandH;
+        ctx.fillStyle = col;
+        ctx.fillRect(-20, by - 0.6, 40, bandH + 1.2);
+      }
+      // 層と層の境目に細い白ハイライト線を入れて「色の重なり」をくっきり見せる
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = 0.9;
+      for (let i = 1; i < n; i++) {
+        const by = minY + i * bandH;
+        ctx.beginPath();
+        ctx.moveTo(-16, by);
+        ctx.lineTo(16, by);
+        ctx.stroke();
+      }
+    }
+
+    // 濡れた足跡のツヤ感ハイライト
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(-archDir * 2.5, -7.5, 4.2, 3.0, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 足裏と5本指の輪郭線をくっきり描いて、どんな色の床でも「足の形」と即座にわかるようにする
+    ctx.beginPath();
+    traceHumanSoleAndToesPath(archDir);
+    ctx.strokeStyle = isRainbow ? '#ffffff' : 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = isRainbow ? 1.9 : 1.4;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // (3) 巨大な足跡：灰色の丸の塊ではなく、大きな足裏1つずつの明確なシルエット
+  // =========================================================================
+  function drawGiantSoleFootprint(x, y, angle, side, alpha, stunned) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle + Math.PI * 0.5);
+    // 自分の足跡の約2.35倍の巨大な「足裏」1つ！
+    ctx.scale(2.38, 2.38);
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+
+    const archDir = side === -1 ? 1 : -1;
+    const mainCol = stunned
+      ? '#6366f1'
+      : (currentPhase === 3 ? '#94a3b8' : '#475569');
+    const rimCol = stunned
+      ? '#fde047'
+      : (currentPhase === 3 ? '#e2e8f0' : '#1e293b');
+
+    ctx.beginPath();
+    traceHumanSoleAndToesPath(archDir);
+    ctx.fillStyle = mainCol;
+    ctx.fill();
+
+    // 足裏の内側の立体スタンプ模様（土踏まずのアーチがさらにわかりやすい）
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = stunned ? 'rgba(255, 255, 255, 0.24)' : 'rgba(255, 255, 255, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(-archDir * 1.5, -6.5, 6.5, 5.0, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 14.5, 4.8, 4.0, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // くっきりした足裏＆5本指の縁取り
+    ctx.beginPath();
+    traceHumanSoleAndToesPath(archDir);
+    ctx.strokeStyle = rimCol;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // (2) 平たく広がった液体の水たまり・絵の具・泥（丸く広がり光る縁つき、岩にしない）
+  // =========================================================================
+  function traceFlatLiquidPath(rx, ry, seed) {
+    ctx.beginPath();
+    const steps = 36; // 高分割の滑らかな曲線でゴツゴツした角を完全に排除
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      // ゆるやかな2次・3次の正弦波のみを使い、表面張力で丸く平たく広がった液体にする
+      const wave = 1
+        + 0.08 * Math.sin(a * 2 + seed)
+        + 0.05 * Math.cos(a * 3 - seed * 1.3);
+      const px = Math.cos(a) * rx * wave;
+      const py = Math.sin(a) * ry * wave;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+
+  function drawPuddle(p) {
+    if (p.minPhase > currentPhase) return;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+
+    // 踏んだときのぷるぷる水面揺れ
+    const wob = 1 + Math.sin(worldTime * 14) * 0.09 * p.wobble;
+    ctx.scale(wob, 2 - wob);
+
+    // 自分の足跡が乾きかけのときは、水たまりから優しく波紋リングが広がる
+    const idleRipple = ((worldTime * 0.7 + p.seed) % 1);
+    ctx.save();
+    ctx.strokeStyle = p.rim;
+    ctx.globalAlpha = (1 - idleRipple) * (walker.moisture < 0.4 ? 0.65 : 0.28);
+    ctx.lineWidth = walker.moisture < 0.4 ? 2.5 : 1.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, p.rx * (0.95 + idleRipple * 0.28), p.ry * (0.95 + idleRipple * 0.28), 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // そばにぷっくり落ちた小さな液体のしずく（液体らしさの演出）
+    const dropX = Math.cos(p.seed * 2.1) * (p.rx + 10);
+    const dropY = Math.sin(p.seed * 2.1) * (p.ry + 7);
+    ctx.fillStyle = p.color;
+    ctx.globalAlpha = 0.88;
+    ctx.beginPath();
+    ctx.ellipse(dropX, dropY, 6.5, 4.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = p.rim;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // 夜や星水たまりの発光
+    if (currentPhase === 3 || p.kind === 'star') {
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = 14;
+    }
+
+    // 液体の本体（平たい楕円ベース）
+    traceFlatLiquidPath(p.rx, p.ry, p.seed);
+    ctx.fillStyle = p.color;
+    ctx.globalAlpha = p.kind === 'water' ? 0.80 : 0.92;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // 液体の表面張力で光る濡れた縁（リムハイライト）
+    ctx.globalAlpha = 0.95;
+    ctx.strokeStyle = p.rim;
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+
+    // 液面内部の水平な水面ツヤ＆反射ハイライト（平たい液体に見える決定打）
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
+    ctx.beginPath();
+    ctx.ellipse(-p.rx * 0.22, -p.ry * 0.34, p.rx * 0.38, p.ry * 0.16, -0.08, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.beginPath();
+    ctx.ellipse(p.rx * 0.28, -p.ry * 0.18, p.rx * 0.11, p.ry * 0.08, 0.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 水面の内側波紋リング
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(0, p.ry * 0.08, p.rx * 0.56, p.ry * 0.46, 0, 0.2, Math.PI - 0.2);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // --- 床飾り・壁飾りの描画 ---
+  function drawFloorDecorations() {
+    for (const d of DECORATIONS) {
+      ctx.save();
+      if (d.kind === 'rugRound') {
+        ctx.fillStyle = d.col2;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = d.col1;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.r * 0.76, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (d.kind === 'rugStar') {
+        ctx.fillStyle = d.col2;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = d.col1;
+        ctx.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const a = (i / 10) * Math.PI * 2 - Math.PI * 0.5;
+          const rr = i % 2 === 0 ? d.r * 0.72 : d.r * 0.36;
+          const px = d.x + Math.cos(a) * rr;
+          const py = d.y + Math.sin(a) * rr;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+      } else if (d.kind === 'crayons') {
+        ctx.translate(d.x, d.y);
+        ctx.rotate(0.4);
+        ctx.fillStyle = d.c1;
+        ctx.fillRect(-10, -3, 20, 6);
+        ctx.rotate(0.9);
+        ctx.fillStyle = d.c2;
+        ctx.fillRect(-8, 6, 20, 6);
+      } else if (d.kind === 'palette') {
+        ctx.fillStyle = '#e6ccb2';
+        ctx.beginPath();
+        ctx.ellipse(d.x, d.y, 20, 15, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ['#ff4d6d', '#ffc300', '#2ec4ff', '#70e000'].forEach((c, idx) => {
+          ctx.fillStyle = c;
+          ctx.beginPath();
+          ctx.arc(d.x - 9 + idx * 6, d.y - 3 + (idx % 2) * 5, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      } else if (d.kind === 'brush') {
+        ctx.translate(d.x, d.y);
+        ctx.rotate(-0.5);
+        ctx.fillStyle = '#9c6644';
+        ctx.fillRect(-14, -2, 22, 4);
+        ctx.fillStyle = '#ff4d6d';
+        ctx.beginPath();
+        ctx.ellipse(11, 0, 5, 3.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (d.kind === 'sketchbook') {
+        ctx.translate(d.x, d.y);
+        ctx.rotate(-0.18);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-18, -13, 36, 26);
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(-18, -13, 36, 26);
+        ctx.strokeStyle = '#ff70a6';
+        ctx.beginPath();
+        ctx.arc(0, 0, 7, 0, Math.PI * 1.5);
+        ctx.stroke();
+      } else if (d.kind === 'duck') {
+        ctx.fillStyle = '#ffd166';
+        ctx.beginPath();
+        ctx.ellipse(d.x, d.y, 11, 8.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(d.x + 6, d.y - 6, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fb8500';
+        ctx.beginPath();
+        ctx.ellipse(d.x + 13, d.y - 5, 3.5, 2.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (d.kind === 'paperplane') {
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.moveTo(d.x + 16, d.y - 6);
+        ctx.lineTo(d.x - 14, d.y - 11);
+        ctx.lineTo(d.x - 5, d.y + 10);
+        ctx.closePath();
+        ctx.fill();
+      } else if (d.kind === 'yarn') {
+        ctx.strokeStyle = '#ff70a6';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(d.x, d.y);
+        ctx.quadraticCurveTo(d.x - 18, d.y + 12, d.x - 30, d.y + 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ff70a6';
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, 11, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (d.kind === 'slippers') {
+        ctx.fillStyle = '#a2d2ff';
+        ctx.beginPath();
+        ctx.ellipse(d.x - 7, d.y, 6, 11, 0.1, 0, Math.PI * 2);
+        ctx.ellipse(d.x + 7, d.y + 2, 6, 11, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (d.kind === 'blocks') {
+        ctx.fillStyle = '#ff4d6d';
+        ctx.fillRect(d.x - 12, d.y - 10, 14, 14);
+        ctx.fillStyle = '#ffc300';
+        ctx.fillRect(d.x + 4, d.y - 4, 14, 14);
+        ctx.fillStyle = '#2ec4ff';
+        ctx.beginPath();
+        ctx.moveTo(d.x - 12, d.y - 10);
+        ctx.lineTo(d.x - 5, d.y - 22);
+        ctx.lineTo(d.x + 2, d.y - 10);
+        ctx.closePath();
+        ctx.fill();
+      } else if (d.kind === 'leaves') {
+        ctx.fillStyle = '#52b788';
+        ctx.beginPath();
+        ctx.ellipse(d.x, d.y, 8, 4, 0.5, 0, Math.PI * 2);
+        ctx.ellipse(d.x - 14, d.y + 10, 7, 3.5, -0.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawWallAndTopDecorations() {
+    const ph = PHASES[currentPhase];
+    const wg = ctx.createLinearGradient(0, 0, 0, WALL_H);
+    wg.addColorStop(0, ph.wallTop);
+    wg.addColorStop(1, ph.wallBot);
+    ctx.fillStyle = wg;
+    ctx.fillRect(-300, -200, W + 600, WALL_H + 200);
+
+    ctx.fillStyle = currentPhase === 3 ? '#161d36' : '#d5c7b4';
+    ctx.fillRect(-300, WALL_H - 7, W + 600, 7);
+
+    for (const d of DECORATIONS) {
+      ctx.save();
+      if (d.kind === 'window') {
+        roundRectPath(d.x, d.y, d.w, d.h, 6);
+        ctx.fillStyle = ph.sky;
+        ctx.fill();
+
+        if (currentPhase === 0) {
+          ctx.fillStyle = '#fff9db';
+          ctx.beginPath();
+          ctx.arc(d.x + 28, d.y + 24, 10, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (currentPhase === 1) {
+          ctx.fillStyle = '#ffd43b';
+          ctx.beginPath();
+          ctx.arc(d.x + 58, d.y + 16, 11, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (currentPhase === 2) {
+          ctx.fillStyle = '#ffec99';
+          ctx.beginPath();
+          ctx.arc(d.x + 88, d.y + 28, 12, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = '#fef08a';
+          ctx.beginPath();
+          ctx.arc(d.x + 80, d.y + 18, 9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = ph.sky;
+          ctx.beginPath();
+          ctx.arc(d.x + 84, d.y + 16, 7.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 4;
+        roundRectPath(d.x, d.y, d.w, d.h, 6);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(d.x + d.w * 0.5, d.y);
+        ctx.lineTo(d.x + d.w * 0.5, d.y + d.h);
+        ctx.stroke();
+      } else if (d.kind === 'clock') {
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.r + 3, 0, Math.PI * 2);
+        ctx.fillStyle = '#d4a373';
+        ctx.fill();
+
+        const segCols = ['#e8f4f8', '#ffe8a3', '#ffb07c', '#4c5c96'];
+        for (let s = 0; s < 4; s++) {
+          ctx.beginPath();
+          ctx.moveTo(d.x, d.y);
+          ctx.arc(d.x, d.y, d.r, -Math.PI * 0.5 + s * Math.PI * 0.5, -Math.PI * 0.5 + (s + 1) * Math.PI * 0.5);
+          ctx.closePath();
+          ctx.fillStyle = segCols[s];
+          ctx.fill();
+        }
+
+        const cyc = (worldTime % CYCLE_DURATION) / CYCLE_DURATION;
+        const handA = -Math.PI * 0.5 + cyc * Math.PI * 2;
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 2.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(d.x, d.y);
+        ctx.lineTo(d.x + Math.cos(handA) * (d.r - 4), d.y + Math.sin(handA) * (d.r - 4));
+        ctx.stroke();
+      } else if (d.kind === 'garland') {
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(d.x1, d.y1);
+        ctx.quadraticCurveTo((d.x1 + d.x2) * 0.5, d.y1 + 16, d.x2, d.y2);
+        ctx.stroke();
+        const cols = ['#ff4d6d', '#ffc300', '#70e000', '#2ec4ff', '#9b5de5'];
+        for (let i = 0; i < 6; i++) {
+          const t = (i + 0.5) / 6;
+          const fx = lerp(d.x1, d.x2, t);
+          const fy = d.y1 + Math.sin(t * Math.PI) * 9;
+          ctx.fillStyle = cols[i % cols.length];
+          ctx.beginPath();
+          ctx.moveTo(fx - 8, fy);
+          ctx.lineTo(fx + 8, fy);
+          ctx.lineTo(fx, fy + 13);
+          ctx.closePath();
+          ctx.fill();
+        }
+      } else if (d.kind === 'frame') {
+        ctx.fillStyle = '#c89b6e';
+        roundRectPath(d.x, d.y, d.w, d.h, 5);
+        ctx.fill();
+        ctx.fillStyle = '#bae6fd';
+        ctx.fillRect(d.x + 5, d.y + 5, d.w - 10, d.h - 10);
+        ctx.fillStyle = '#74c69d';
+        ctx.beginPath();
+        ctx.moveTo(d.x + 5, d.y + d.h - 5);
+        ctx.lineTo(d.x + 22, d.y + 16);
+        ctx.lineTo(d.x + d.w - 5, d.y + d.h - 5);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawFurniture(shadowX, shadowY) {
+    const shCol = PHASES[currentPhase].shadowCol;
+    ctx.fillStyle = shCol;
+    for (const f of FURNITURE) {
+      if (f.type === 'circle') {
+        ctx.beginPath();
+        ctx.ellipse(f.x + shadowX * 0.65, f.y + shadowY * 0.65, f.rad * (1 + Math.abs(shadowX) * 0.004), f.rad, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(f.x + 6, f.y + f.h);
+        ctx.lineTo(f.x + f.w, f.y + 6);
+        ctx.lineTo(f.x + f.w + shadowX, f.y + 6 + shadowY);
+        ctx.lineTo(f.x + f.w + shadowX, f.y + f.h + shadowY);
+        ctx.lineTo(f.x + 6 + shadowX, f.y + f.h + shadowY);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    for (const f of FURNITURE) {
+      ctx.save();
+      if (f.type === 'circle') {
+        ctx.fillStyle = f.sub;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.rad, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (f.id === 'plant') {
+          ctx.fillStyle = f.col;
+          for (let i = 0; i < 6; i++) {
+            const a = (i / 6) * Math.PI * 2 + 0.3;
+            ctx.beginPath();
+            ctx.ellipse(f.x + Math.cos(a) * 15, f.y + Math.sin(a) * 15, 16, 9.5, a, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else {
+          ctx.fillStyle = f.col;
+          ctx.beginPath();
+          ctx.arc(f.x, f.y, f.rad * 0.72, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        roundRectPath(f.x, f.y, f.w, f.h, f.r);
+        ctx.fillStyle = f.col;
+        ctx.fill();
+
+        if (f.id === 'bed') {
+          roundRectPath(f.x + 12, f.y + 16, 40, f.h - 32, 10);
+          ctx.fillStyle = '#ffffff';
+          ctx.fill();
+          roundRectPath(f.x + 60, f.y + 10, f.w - 70, f.h - 20, 12);
+          ctx.fillStyle = f.sub;
+          ctx.fill();
+          ctx.fillStyle = '#b07d56';
+          ctx.beginPath();
+          ctx.arc(100, 174, 12, 0, Math.PI * 2);
+          ctx.arc(92, 164, 5, 0, Math.PI * 2);
+          ctx.arc(108, 164, 5, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (f.id === 'piano') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(f.x + 14, f.y + 8, f.w - 28, 20);
+          ctx.fillStyle = '#1e293b';
+          for (let k = 0; k < 9; k++) {
+            if (k % 3 !== 2) ctx.fillRect(f.x + 22 + k * 14, f.y + 8, 7, 12);
+          }
+        } else if (f.id === 'bookshelf') {
+          const bCols = ['#ff4d6d', '#ffc300', '#70e000', '#2ec4ff', '#9b5de5'];
+          for (let b = 0; b < 10; b++) {
+            ctx.fillStyle = bCols[b % bCols.length];
+            ctx.fillRect(f.x + 12 + b * 13, f.y + 10, 10, f.h - 20);
+          }
+        } else if (f.id === 'coffeetable') {
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(993, 450, 11, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ff70a6';
+          ctx.beginPath();
+          ctx.arc(993, 450, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          roundRectPath(f.x + 8, f.y + 8, f.w - 16, f.h - 16, Math.max(4, f.r - 4));
+          ctx.fillStyle = f.sub;
+          ctx.globalAlpha = 0.45;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawPhaseObstacles() {
+    if (currentPhase >= 1) {
+      const cars = getTrainCars();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.ellipse(600, 452, 195, 114, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      for (let i = cars.length - 1; i >= 0; i--) {
+        const c = cars[i];
+        ctx.fillStyle = c.col;
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 17, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    if (currentPhase === 2) {
+      for (const sc of shadowClouds) {
+        ctx.fillStyle = 'rgba(92, 68, 84, 0.24)';
+        ctx.beginPath();
+        ctx.arc(sc.x, sc.y, sc.r, 0, Math.PI * 2);
+        ctx.arc(sc.x + 22, sc.y + 8, sc.r * 0.75, 0, Math.PI * 2);
+        ctx.arc(sc.x - 20, sc.y + 6, sc.r * 0.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    if (currentPhase === 3) {
+      for (const orb of nightOrbs) {
+        ctx.save();
+        ctx.shadowColor = '#72efdd';
+        ctx.shadowBlur = 16;
+        ctx.fillStyle = '#334155';
+        ctx.beginPath();
+        ctx.arc(orb.x, orb.y, orb.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#72efdd';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(orb.x, orb.y, orb.r - 6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  // =========================================================================
+  // (4) 上部の明るいコレクション帯（文字なし）
+  //   左〜中央帯：床に残っている足跡が「色つきのミニ足裏スタンプ」として1歩ごとに並んで溜まる！
+  //   右側帯：現在の足裏に重なっている「色の層（虹色への蓄積）」が大きな足裏図鑑＋色層バーで見える！
+  // =========================================================================
+  function drawPictorialHUD() {
+    // 1. 左〜中央の明るいコレクション帯：床に残っている足跡の色つきミニ足裏スタンプ一覧
+    const vividPrints = footprints.filter(fp => fp.alpha >= 0.28);
+    ctx.save();
+    roundRectPath(16, 10, 796, 48, 24);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // 最大28個のミニ足裏スロットを横一列に並べ、1歩ごとにリアルタイムで色つき足裏が溜まる！
+    // 28歩を超えたら2段重ね（上段・下段で最大56個以上が色つきでびっしり見える！）
+    const colsPerRow = 28;
+    const displayPrints = vividPrints.slice(-56);
+    for (let s = 0; s < colsPerRow; s++) {
+      const sx = 38 + s * 27.2;
+      // 空き枠の薄いガイド足跡ドット
+      ctx.fillStyle = 'rgba(203, 213, 225, 0.45)';
+      ctx.beginPath();
+      ctx.arc(sx, 34, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const twoRows = displayPrints.length > colsPerRow;
+    for (let i = 0; i < displayPrints.length; i++) {
+      const fp = displayPrints[i];
+      const row = Math.floor(i / colsPerRow);
+      const col = i % colsPerRow;
+      const sx = 38 + col * 27.2;
+      const sy = twoRows ? (row === 0 ? 23 : 45) : 34;
+      const miniScale = twoRows ? 0.36 : 0.50;
+
+      // 床に残った足跡そのものの色レイヤー・左右を持ったミニ足裏スタンプを描く
+      drawPlayerSoleFootprint(
+        sx,
+        sy,
+        -Math.PI * 0.5,
+        fp.side,
+        fp.colors,
+        Math.min(1, fp.alpha + 0.25),
+        0,
+        fp.rainbow,
+        miniScale
+      );
+    }
+    ctx.restore();
+
+    // 2. 右側の明るい色の層（虹色蓄積）パネル
+    const isRainbow = walker.colorLayers.length >= 5;
+    ctx.save();
+    roundRectPath(826, 10, 358, 48, 24);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.fill();
+    if (isRainbow) {
+      const hue = (worldTime * 140) % 360;
+      ctx.strokeStyle = `hsl(${hue}, 90%, 58%)`;
+      ctx.lineWidth = 3.5;
+    } else {
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+      ctx.lineWidth = 2;
+    }
+    ctx.stroke();
+
+    // 今自分の足に重なっている色の縞（ストライプ層）を大きく見せるプレビュー足裏（左足・右足ペア）
+    drawPlayerSoleFootprint(856, 35, -Math.PI * 0.5, -1, walker.colorLayers, 1, 0, isRainbow, 0.62);
+    drawPlayerSoleFootprint(882, 35, -Math.PI * 0.5, 1, walker.colorLayers, 1, 0, isRainbow, 0.62);
+
+    // 7段階の色の層スロット（踏んだ色が左から順番に溜まり、5色目から虹マークが輝く！）
+    for (let i = 0; i < 7; i++) {
+      const bx = 912 + i * 32;
+      const by = 20;
+      roundRectPath(bx, by, 25, 28, 8);
+      if (i < walker.colorLayers.length) {
+        ctx.fillStyle = walker.colorLayers[i];
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fill();
+      }
+    }
+
+    // 右端の虹アーチアイコン（色層が増えるほど色づき、5層以上でキラキラ輝く）
+    const rx = 1156;
+    const ry = 42;
+    const rainbowCols = ['#ff4d6d', '#ff8500', '#ffc300', '#70e000', '#2ec4ff', '#9b5de5'];
+    for (let r = 0; r < rainbowCols.length; r++) {
+      ctx.beginPath();
+      ctx.arc(rx, ry, 19 - r * 2.4, Math.PI, 0);
+      ctx.strokeStyle = r < walker.colorLayers.length ? rainbowCols[r] : '#e2e8f0';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // --- メイン描画 ---
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    const sx = cameraShake > 0 ? (Math.random() - 0.5) * cameraShake * 3 : 0;
+    const sy = cameraShake > 0 ? (Math.random() - 0.5) * cameraShake * 3 : 0;
+    ctx.translate(offsetX + sx, offsetY + sy);
+    ctx.scale(viewScale, viewScale);
+
+    const env = getBlendedFloorColor();
+
+    // 1. 床フローリング
+    ctx.fillStyle = env.rgb;
+    ctx.fillRect(-300, WALL_H, W + 600, H - WALL_H + 300);
+
+    ctx.strokeStyle = env.phaseObj.plankLine;
+    ctx.lineWidth = 1.5;
+    for (let y = WALL_H + 38; y < H + 200; y += 46) {
+      ctx.beginPath();
+      ctx.moveTo(-300, y);
+      ctx.lineTo(W + 300, y);
+      ctx.stroke();
+    }
+
+    // 2. 壁と窓・時計
+    drawWallAndTopDecorations();
+
+    // 3. 床のラグやクレヨン飾り
+    drawFloorDecorations();
+
+    // 4. 平たく広がった液体の水たまり・絵の具・泥 (12〜16か所)
+    for (const p of PUDDLES) {
+      drawPuddle(p);
+    }
+
+    // 5. 連鎖波紋＆連鎖光アーク
+    for (const rp of ripples) {
+      ctx.save();
+      ctx.strokeStyle = rp.color;
+      ctx.globalAlpha = Math.max(0, 1 - rp.r / rp.maxR) * 0.8;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    for (const arc of chainArcs) {
+      ctx.save();
+      ctx.strokeStyle = arc.color;
+      ctx.globalAlpha = arc.life * 0.85;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(arc.x1, arc.y1);
+      ctx.quadraticCurveTo((arc.x1 + arc.x2) * 0.5, Math.min(arc.y1, arc.y2) - 18, arc.x2, arc.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 6. 床に残る自分の足裏コレクション（左右交互にくっきり1つずつ）
+    for (const fp of footprints) {
+      drawPlayerSoleFootprint(fp.x, fp.y, fp.angle, fp.side, fp.colors, fp.alpha, fp.pop, fp.rainbow);
+    }
+
+    // 自分の現在位置ガイドリング＆ドラッグ誘導線（姿は見えず足跡だけ）
+    const activeCol = walker.colorLayers[walker.colorLayers.length - 1] || '#2ec4ff';
+    ctx.save();
+    const pulseR = 26 + Math.sin(worldTime * 4.8) * 4;
+    ctx.strokeStyle = activeCol;
+    ctx.globalAlpha = pointer.hasInteracted ? (0.22 + walker.moisture * 0.25) : 0.68;
+    ctx.lineWidth = pointer.hasInteracted ? 2.5 : 3.5;
+    ctx.setLineDash([7, 6]);
+    ctx.beginPath();
+    ctx.arc(walker.x, walker.y, pulseR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (pointer.active) {
+      ctx.strokeStyle = activeCol;
+      ctx.globalAlpha = 0.58;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(walker.x, walker.y);
+      ctx.lineTo(pointer.x, pointer.y);
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+      ctx.fillStyle = activeCol;
+      ctx.beginPath();
+      ctx.arc(pointer.x, pointer.y, 9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 7. 部屋の隅から近づく巨大な足裏（大きな足裏1つずつ交互に歩く）
+    const activeGiantLimit = currentPhase >= 2 ? 2 : 1;
+    for (let gi = 0; gi < giants.length; gi++) {
+      const g = giants[gi];
+      for (const gp of g.prints) {
+        drawGiantSoleFootprint(gp.x, gp.y, gp.angle, gp.side, gp.alpha, g.stunTimer > 0);
+      }
+
+      if (gi < activeGiantLimit && g.spawnDelay <= 0) {
+        const anchorX = g.prints.length ? g.prints[g.prints.length - 1].x : g.x;
+        const anchorY = g.prints.length ? g.prints[g.prints.length - 1].y : g.y;
+
+        if (g.stunTimer > 0) {
+          ctx.save();
+          ctx.strokeStyle = '#ffd166';
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.arc(anchorX, anchorY, 54 + Math.sin(worldTime * 10) * 4, 0, Math.PI * 2);
+          ctx.stroke();
+          for (let s = 0; s < 4; s++) {
+            const sa = worldTime * 3.8 + (s * Math.PI * 0.5);
+            ctx.fillStyle = '#ffd166';
+            ctx.beginPath();
+            ctx.arc(anchorX + Math.cos(sa) * 54, anchorY + Math.sin(sa) * 54, 6.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        } else {
+          ctx.save();
+          ctx.strokeStyle = currentPhase === 3 ? 'rgba(226,232,240,0.45)' : 'rgba(71,85,105,0.30)';
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([8, 7]);
+          ctx.beginPath();
+          ctx.arc(anchorX, anchorY, 50 + Math.sin(worldTime * 6) * 3, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    // 8. 段階別の動くギミック
+    drawPhaseObstacles();
+
+    // 9. 家具12個と影
+    drawFurniture(env.sx, env.sy);
+
+    // 10. 窓から差し込む光筋
+    ctx.save();
+    ctx.fillStyle = env.phaseObj.beam;
+    for (const wx of [315, 765]) {
+      ctx.beginPath();
+      ctx.moveTo(wx, WALL_H);
+      ctx.lineTo(wx + 118, WALL_H);
+      ctx.lineTo(wx + 168 + env.sx * 3.0, WALL_H + 280);
+      ctx.lineTo(wx - 20 + env.sx * 3.0, WALL_H + 280);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = env.phaseObj.ambient;
+    ctx.fillRect(-300, 0, W + 600, H + 300);
+    ctx.restore();
+
+    // 11. パーティクル
+    for (const pt of particles) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, pt.life);
+      ctx.fillStyle = pt.color;
+      if (pt.kind === 'glow') {
+        ctx.shadowColor = pt.color;
+        ctx.shadowBlur = 10;
+      }
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 12. 上部の明るい色つき足跡コレクション帯＆色の層パネル
+    drawPictorialHUD();
+
+    ctx.restore();
+  }
+
+  let lastTime = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
