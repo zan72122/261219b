@@ -1,0 +1,3204 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>🐷🎻</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #fdf3e1;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  // --- Deterministic PRNG ---
+  function mulberry32(a) {
+    return function() {
+      let t = a += 0x6D2B79F5;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rng = mulberry32(20261219);
+  const rand = (min, max) => min + (max - min) * rng();
+  const randInt = (min, max) => Math.floor(rand(min, max + 1));
+
+  // --- Canvas & Coordinate Setup (Virtual 1280 x 820 for iPad Pro Landscape) ---
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const VW = 1280;
+  const VH = 820;
+  const HUD_H = 74;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = window.innerWidth;
+    const ch = window.innerHeight;
+    canvas.width = Math.max(1, Math.floor(cw * dpr));
+    canvas.height = Math.max(1, Math.floor(ch * dpr));
+    const sx = canvas.width / VW;
+    const sy = canvas.height / VH;
+    viewScale = Math.min(sx, sy);
+    viewOffsetX = (canvas.width - VW * viewScale) * 0.5;
+    viewOffsetY = (canvas.height - VH * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function toVirtual(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = canvas.width / Math.max(1, rect.width);
+    const px = (clientX - rect.left) * dpr;
+    const py = (clientY - rect.top) * dpr;
+    return {
+      x: (px - viewOffsetX) / viewScale,
+      y: (py - viewOffsetY) / viewScale
+    };
+  }
+
+  function rrect(x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  // --- Gentle Procedural WebAudio Synthesizer ---
+  const Sound = (() => {
+    let ac = null;
+    let master = null;
+    let unlocked = false;
+    let lastOink = 0;
+    let lastInst = 0;
+    let lastPaper = 0;
+    let lastSlide = 0;
+    let noiseBuf = null;
+
+    function init() {
+      if (ac) {
+        if (ac.state === 'suspended') ac.resume();
+        unlocked = true;
+        return;
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      ac = new AudioCtx();
+      const comp = ac.createDynamicsCompressor();
+      comp.threshold.value = -18;
+      comp.knee.value = 20;
+      comp.ratio.value = 6;
+      master = ac.createGain();
+      master.gain.value = 0.17;
+      master.connect(comp);
+      comp.connect(ac.destination);
+
+      const len = Math.floor(ac.sampleRate * 0.5);
+      noiseBuf = ac.createBuffer(1, len, ac.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        b0 = 0.99 * b0 + w * 0.08;
+        b1 = 0.95 * b1 + w * 0.12;
+        b2 = 0.85 * b2 + w * 0.2;
+        data[i] = (b0 + b1 + b2) * 0.35;
+      }
+      if (ac.state === 'suspended') ac.resume();
+      unlocked = true;
+    }
+
+    function playTone(freq, type, dur, vol = 0.17, freqEnd = null, delay = 0, cutoff = 1800) {
+      if (!unlocked || !ac) return;
+      const t0 = ac.currentTime + delay;
+      const osc = ac.createOscillator();
+      const filt = ac.createBiquadFilter();
+      const g = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(40, freq), t0);
+      if (freqEnd !== null) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), t0 + dur * 0.85);
+      }
+      filt.type = 'lowpass';
+      filt.frequency.setValueAtTime(cutoff, t0);
+
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(vol, t0 + Math.min(0.025, dur * 0.2));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      osc.connect(filt);
+      filt.connect(g);
+      g.connect(master);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    }
+
+    function oink(pitchMul = 1, happy = false) {
+      if (!unlocked || !ac) return;
+      const now = ac.currentTime;
+      if (now - lastOink < 0.07) return;
+      lastOink = now;
+      const base = (happy ? 242 : 196) * pitchMul;
+      playTone(base, 'triangle', 0.15, 0.19, base * 1.38, 0, 960);
+      playTone(base * 0.5, 'sine', 0.16, 0.11, base * 0.68, 0.01, 600);
+      if (happy) {
+        playTone(base * 1.25, 'triangle', 0.14, 0.15, base * 1.65, 0.11, 1120);
+      }
+    }
+
+    function paperFlutter() {
+      if (!unlocked || !ac || !noiseBuf) return;
+      const now = ac.currentTime;
+      if (now - lastPaper < 0.10) return;
+      lastPaper = now;
+      const src = ac.createBufferSource();
+      src.buffer = noiseBuf;
+      const filt = ac.createBiquadFilter();
+      filt.type = 'bandpass';
+      filt.frequency.value = 1350 + Math.random() * 450;
+      filt.Q.value = 1.8;
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.08, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      src.connect(filt);
+      filt.connect(g);
+      g.connect(master);
+      src.start(now);
+      src.stop(now + 0.20);
+    }
+
+    function paperSlide(power = 1) {
+      if (!unlocked || !ac || !noiseBuf) return;
+      const now = ac.currentTime;
+      if (now - lastSlide < 0.18) return;
+      lastSlide = now;
+      const src = ac.createBufferSource();
+      src.buffer = noiseBuf;
+      const filt = ac.createBiquadFilter();
+      filt.type = 'bandpass';
+      filt.frequency.setValueAtTime(950, now);
+      filt.frequency.linearRampToValueAtTime(1750, now + 0.22);
+      filt.Q.value = 2.2;
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.085 * Math.min(1.4, power), now + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      src.connect(filt);
+      filt.connect(g);
+      g.connect(master);
+      src.start(now);
+      src.stop(now + 0.26);
+      playTone(392, 'sine', 0.16, 0.09, 587.3, 0.01, 1600);
+    }
+
+    function instrumentBurst(kind) {
+      if (!unlocked || !ac) return;
+      const now = ac.currentTime;
+      if (now - lastInst < 0.045) return;
+      lastInst = now;
+      switch (kind) {
+        case 'timpani':
+          playTone(130, 'sine', 0.34, 0.23, 88, 0, 500);
+          playTone(196, 'triangle', 0.22, 0.12, 146, 0.05, 650);
+          break;
+        case 'cymbals':
+          playTone(1046, 'sine', 0.34, 0.09, 1040, 0, 2400);
+          playTone(1318, 'sine', 0.30, 0.08, 1310, 0.02, 2400);
+          playTone(1568, 'triangle', 0.26, 0.07, 1560, 0.04, 2400);
+          break;
+        case 'tuba':
+          playTone(98, 'sawtooth', 0.24, 0.17, 130, 0, 420);
+          playTone(130, 'triangle', 0.22, 0.15, 98, 0.14, 450);
+          break;
+        case 'trombone':
+          playTone(196, 'sawtooth', 0.28, 0.15, 330, 0, 820);
+          break;
+        case 'horn':
+          playTone(261.6, 'triangle', 0.22, 0.17, 392, 0, 1100);
+          playTone(392, 'triangle', 0.25, 0.14, 523.2, 0.09, 1200);
+          break;
+        case 'trumpet':
+          playTone(523.2, 'sawtooth', 0.13, 0.12, 523.2, 0, 1450);
+          playTone(659.2, 'sawtooth', 0.13, 0.12, 659.2, 0.08, 1450);
+          playTone(784.0, 'sawtooth', 0.20, 0.13, 784.0, 0.16, 1550);
+          break;
+        case 'harp':
+          [523.2, 587.3, 659.2, 784.0, 1046.5].forEach((f, i) => {
+            playTone(f, 'sine', 0.28, 0.10, null, i * 0.035, 2200);
+          });
+          break;
+        case 'violin':
+          playTone(659.2, 'triangle', 0.18, 0.14, 880, 0, 1900);
+          playTone(880, 'sine', 0.22, 0.11, 987.7, 0.07, 2100);
+          break;
+        case 'flute':
+          playTone(880, 'sine', 0.14, 0.12, 987.7, 0, 2200);
+          playTone(1046.5, 'sine', 0.18, 0.12, 1174.6, 0.09, 2400);
+          break;
+        case 'clarinet':
+          playTone(293.6, 'square', 0.16, 0.09, 440, 0, 950);
+          playTone(587.3, 'triangle', 0.18, 0.11, 523.2, 0.09, 1200);
+          break;
+        case 'cello':
+          playTone(196, 'triangle', 0.28, 0.17, 246.9, 0, 950);
+          playTone(293.6, 'sine', 0.26, 0.13, 329.6, 0.04, 1100);
+          break;
+        case 'contrabass':
+          playTone(110, 'triangle', 0.24, 0.19, 146.8, 0, 520);
+          playTone(164.8, 'sine', 0.20, 0.15, 130.8, 0.1, 560);
+          break;
+        default:
+          playTone(523.2, 'triangle', 0.2, 0.14);
+      }
+    }
+
+    function fanfareStage(stg) {
+      if (!unlocked || !ac) return;
+      const notes = stg === 4
+        ? [523.2, 659.2, 784.0, 1046.5, 1318.5]
+        : [392.0, 493.8, 587.3, 784.0];
+      notes.forEach((f, i) => {
+        playTone(f, 'triangle', 0.30, 0.16, null, i * 0.07, 2000);
+        playTone(f * 0.5, 'sine', 0.32, 0.10, null, i * 0.07, 1200);
+      });
+    }
+
+    function badgePop() {
+      playTone(784, 'sine', 0.13, 0.13, 1174, 0, 2200);
+    }
+
+    function concertBeat(beatIdx, stage) {
+      if (!unlocked || !ac) return;
+      const chords = [
+        [261.6, 329.6, 392.0, 523.2],
+        [349.2, 440.0, 523.2, 698.4],
+        [392.0, 493.8, 587.3, 784.0],
+        [261.6, 329.6, 392.0, 659.2]
+      ];
+      const bar = Math.floor(beatIdx / 3) % 4;
+      const sub = beatIdx % 3;
+      const ch = chords[bar];
+      if (stage === 1) {
+        if (sub === 0) {
+          playTone(ch[0] * 0.5, 'sine', 0.42, 0.08, null, 0, 700);
+          playTone(ch[2], 'triangle', 0.38, 0.06, null, 0, 1100);
+        } else {
+          playTone(ch[sub], 'sine', 0.24, 0.05, null, 0, 1000);
+        }
+      } else if (stage === 2) {
+        if (sub === 0) {
+          playTone(ch[0] * 0.5, 'triangle', 0.26, 0.08, null, 0, 800);
+        } else {
+          playTone(ch[sub] * 1.5, 'sine', 0.14, 0.06, null, 0, 1500);
+        }
+      } else if (stage === 3) {
+        if (sub === 0) {
+          playTone(ch[0] * 0.5, 'triangle', 0.20, 0.09, ch[0] * 0.55, 0, 800);
+        } else {
+          playTone(ch[sub + 1] || ch[2], 'triangle', 0.13, 0.07, null, 0, 1600);
+        }
+      } else {
+        if (sub === 0) {
+          playTone(ch[0] * 0.5, 'triangle', 0.22, 0.10, null, 0, 900);
+          playTone(ch[3], 'sine', 0.22, 0.08, null, 0, 2000);
+        } else {
+          playTone(ch[sub] * 2, 'sine', 0.14, 0.07, null, 0, 2100);
+          if (sub === 2 && bar % 2 === 1) {
+            playTone(330, 'triangle', 0.10, 0.07, 440, 0, 1000);
+          }
+        }
+      }
+    }
+
+    return { init, oink, paperFlutter, paperSlide, instrumentBurst, fanfareStage, badgePop, concertBeat };
+  })();
+
+  // --- Game State & Progression ---
+  let globalTime = 0;
+  let stage = 1; // 1: 静かな開演直後, 2: ざわつき, 3: 大騒ぎ, 4: 全員参加のフィナーレ
+  let chaosScore = 0;
+  const STAGE_THRESHOLDS = [0, 14, 42, 82]; // Quick, rewarding stage progression!
+  let stageFlash = 0;
+  let beatTimer = 0;
+  let beatCount = 0;
+  let batonPhase = 0;
+  let idleSpawnTimer = 4.2;
+
+  // --- Floor Sheet-Music Mountain Mounds (Visible growing piles that boost pig slide speed!) ---
+  // Positioned cleanly on the open wood stage apron & center lanes so musicians & pigs are NEVER obscured!
+  const paperMounds = [
+    { x: 255, y: 492, rx: 72, ry: 22, height: 0, maxH: 52, sheets: [], pulse: 0 },
+    { x: 445, y: 506, rx: 80, ry: 24, height: 0, maxH: 58, sheets: [], pulse: 0 },
+    { x: 640, y: 518, rx: 92, ry: 26, height: 0, maxH: 64, sheets: [], pulse: 0 },
+    { x: 835, y: 506, rx: 80, ry: 24, height: 0, maxH: 58, sheets: [], pulse: 0 },
+    { x: 1025, y: 492, rx: 72, ry: 22, height: 0, maxH: 52, sheets: [], pulse: 0 }
+  ];
+  let totalSettledSheets = 0;
+
+  function addSheetToMound(moundIdx, tint) {
+    const m = paperMounds[moundIdx];
+    if (!m) return;
+    m.height = Math.min(m.maxH, m.height + 2.3);
+    m.pulse = 1.0;
+    totalSettledSheets++;
+    // Add a visible sheet facet to the layered pile
+    const progress = m.height / m.maxH;
+    const ox = rand(-m.rx * 0.65, m.rx * 0.65) * (1 - progress * 0.35);
+    const oy = -rand(0, m.height * 0.85) + rand(-5, 6);
+    m.sheets.push({
+      ox,
+      oy,
+      rot: rand(-0.48, 0.48),
+      tint: tint || '#ffffff'
+    });
+    if (m.sheets.length > 26) {
+      m.sheets.shift();
+    }
+  }
+
+  // Evaluate local paper mound height & slope under a pig for turbo sliding!
+  function getMoundLevelAt(px, py) {
+    let bestLevel = 0;
+    let nearestMound = null;
+    for (const m of paperMounds) {
+      if (m.height < 2) continue;
+      const dx = (px - m.x) / (m.rx + 26);
+      const dy = (py - (m.y - m.height * 0.25)) / (m.ry + 36);
+      const d2 = dx * dx + dy * dy;
+      if (d2 < 1.15) {
+        const lvl = (m.height / m.maxH) * (1.18 - d2 * 0.45);
+        if (lvl > bestLevel) {
+          bestLevel = lvl;
+          nearestMound = m;
+        }
+      }
+    }
+    return { level: Math.min(1.25, bestLevel), mound: nearestMound };
+  }
+
+  // --- 20 Hall Decorations (>= 15 required) ---
+  // 5 Golden wall arches, 3 Crystal chandeliers, 6 Velvet curtain swags, 4 Brass wall sconces, 2 Stage floral urns
+  const chandeliers = [
+    { x: 290, y: 86, len: 60, angle: 0, vel: 0, crystals: 9 },
+    { x: 640, y: 82, len: 68, angle: 0, vel: 0, crystals: 11 },
+    { x: 990, y: 86, len: 60, angle: 0, vel: 0, crystals: 9 }
+  ];
+  const wallArches = [200, 420, 640, 860, 1080];
+  const wallSconces = [
+    { x: 135, y: 185 }, { x: 530, y: 168 }, { x: 750, y: 168 }, { x: 1145, y: 185 }
+  ];
+  const curtainSwags = [
+    { x: 85, y: 84, w: 175 }, { x: 265, y: 78, w: 185 }, { x: 455, y: 75, w: 185 },
+    { x: 640, y: 75, w: 185 }, { x: 825, y: 78, w: 185 }, { x: 1015, y: 84, w: 180 }
+  ];
+  const flowerUrns = [
+    { x: 152, y: 506, bounce: 0 },
+    { x: 1128, y: 506, bounce: 0 }
+  ];
+
+  // --- Large Readable Surprised Face Collection Strip (Fix 3: 12 Big Distinct Portraits, Radius 26px / 52px Diameter!) ---
+  const MAX_FACE_SLOTS = 12;
+  const faceBadges = [];
+  for (let i = 0; i < MAX_FACE_SLOTS; i++) {
+    faceBadges.push({
+      slotIdx: i,
+      filled: false,
+      ownerKey: null,
+      skin: '#ffe0c8',
+      hair: '#3b2a22',
+      hairStyle: 0,
+      accessory: 0,
+      role: 'musician',
+      popAnim: 0
+    });
+  }
+  const collectedOwners = new Set();
+  let nextBadgeSlot = 0;
+  const flyingFaceTokens = [];
+
+  function getBadgeSlotX(slotIdx) {
+    // Spacious 62px spacing across center strip so every face is large, distinct, and easy to read!
+    return 296 + slotIdx * 62;
+  }
+
+  function triggerFaceCollection(ownerKey, skin, hair, hairStyle, accessory, role, fromX, fromY) {
+    if (collectedOwners.has(ownerKey)) {
+      // Pulse existing portrait if already collected
+      const existing = faceBadges.find(b => b.ownerKey === ownerKey);
+      if (existing) existing.popAnim = 0.7;
+      return;
+    }
+    if (nextBadgeSlot >= MAX_FACE_SLOTS) {
+      // All 12 large portraits filled -> joyful ripple across strip!
+      faceBadges[totalSettledSheets % MAX_FACE_SLOTS].popAnim = 0.8;
+      return;
+    }
+    collectedOwners.add(ownerKey);
+    const slotIdx = nextBadgeSlot++;
+    const slotX = getBadgeSlotX(slotIdx);
+    const slotY = 37;
+    flyingFaceTokens.push({
+      slotIdx,
+      ownerKey,
+      skin,
+      hair,
+      hairStyle,
+      accessory,
+      role,
+      x: fromX,
+      y: fromY,
+      tx: slotX,
+      ty: slotY,
+      t: 0
+    });
+  }
+
+  // --- 14 Musicians with 12 Distinct Instrument Types ---
+  const SKIN_TONES = ['#ffe0c8', '#f7cba8', '#eab68c', '#d89b72', '#ffe6d4'];
+  const HAIR_COLORS = ['#3b2a22', '#6b4226', '#d89a3c', '#8c3b2b', '#4d4f5c', '#c9c4be', '#26232b'];
+
+  const musicianSpecs = [
+    // Back Row (7)
+    { x: 255, y: 318, inst: 'timpani',    row: 0, hairStyle: 0, acc: 0 },
+    { x: 375, y: 302, inst: 'cymbals',    row: 0, hairStyle: 1, acc: 1 },
+    { x: 498, y: 290, inst: 'tuba',       row: 0, hairStyle: 2, acc: 0 },
+    { x: 640, y: 286, inst: 'trombone',   row: 0, hairStyle: 3, acc: 2 },
+    { x: 782, y: 290, inst: 'horn',       row: 0, hairStyle: 1, acc: 0 },
+    { x: 905, y: 302, inst: 'trumpet',    row: 0, hairStyle: 0, acc: 1 },
+    { x: 1025, y: 320, inst: 'harp',      row: 0, hairStyle: 4, acc: 3 },
+    // Front Row (7) - Clear open center lane around podium (x=640) so Conductor-on-Pig Finale shines!
+    { x: 222, y: 422, inst: 'violin',     row: 1, hairStyle: 4, acc: 0 },
+    { x: 344, y: 404, inst: 'violin',     row: 1, hairStyle: 2, acc: 1 },
+    { x: 468, y: 392, inst: 'flute',      row: 1, hairStyle: 3, acc: 3 },
+    { x: 812, y: 392, inst: 'clarinet',   row: 1, hairStyle: 0, acc: 2 },
+    { x: 936, y: 404, inst: 'cello',      row: 1, hairStyle: 1, acc: 0 },
+    { x: 1048, y: 424, inst: 'cello',     row: 1, hairStyle: 4, acc: 1 },
+    { x: 1134, y: 370, inst: 'contrabass', row: 1, hairStyle: 2, acc: 2 }
+  ];
+
+  const musicians = musicianSpecs.map((s, i) => {
+    const skin = SKIN_TONES[i % SKIN_TONES.length];
+    const hair = HAIR_COLORS[(i * 3) % HAIR_COLORS.length];
+    const suit = i % 3 === 0 ? '#30395c' : (i % 3 === 1 ? '#453255' : '#2a474f');
+    return {
+      id: i,
+      ownerKey: 'musician_' + i,
+      baseX: s.x,
+      baseY: s.y,
+      x: s.x,
+      y: s.y,
+      inst: s.inst,
+      row: s.row,
+      skin,
+      hair,
+      hairStyle: s.hairStyle,
+      acc: s.acc,
+      suit,
+      swayOffset: rand(0, Math.PI * 2),
+      surpriseTimer: 0,
+      jumpY: 0,
+      jumpVy: 0,
+      instFlying: false,
+      instX: s.x,
+      instY: s.y,
+      instVx: 0,
+      instVy: 0,
+      instRot: 0,
+      instVrot: 0,
+      instReturnTimer: 0,
+      standSheets: 6,
+      standTilt: 0,
+      chainPending: 0,
+      chainDelay: 0
+    };
+  });
+
+  // --- Conductor (Stands on Center Podium; in Stage 4, Rides Giant Royal Pig RIGHT ON & AROUND CENTER PODIUM!) ---
+  const conductor = {
+    ownerKey: 'conductor_main',
+    baseX: 640,
+    baseY: 472,
+    x: 640,
+    y: 472,
+    skin: '#ffe2cc',
+    hair: '#f2effa',
+    hairStyle: 3,
+    acc: 2,
+    jumpY: 0,
+    jumpVy: 0,
+    surpriseTimer: 0,
+    ridingPigId: -1,
+    ridePhase: 0,
+    standSheets: 8,
+    standTilt: 0
+  };
+
+  // --- 24 Audience Members across 2 Theater Rows (>= 20 required) ---
+  const DRESS_COLORS = [
+    '#f27d8e', '#58a8e8', '#f5b349', '#7ac793', '#b384e6',
+    '#ef8a5b', '#5bc4be', '#e87ab4', '#86a6f0', '#d9b44a'
+  ];
+  const audience = [];
+  for (let row = 0; row < 2; row++) {
+    const count = 12;
+    const yBase = row === 0 ? 640 : 742;
+    for (let c = 0; c < count; c++) {
+      const t = c / (count - 1);
+      let xPos = 188 + t * 904;
+      if (c >= 6) xPos += 14;
+      else xPos -= 14;
+      const idx = audience.length;
+      const skin = SKIN_TONES[(idx * 2 + row) % SKIN_TONES.length];
+      const hair = HAIR_COLORS[(idx * 5 + 1) % HAIR_COLORS.length];
+      const outfit = DRESS_COLORS[idx % DRESS_COLORS.length];
+      const hairStyle = idx % 5;
+      const acc = idx % 4;
+      audience.push({
+        id: idx,
+        ownerKey: 'audience_' + idx,
+        row,
+        baseX: xPos,
+        baseY: yBase,
+        x: xPos,
+        y: yBase,
+        skin,
+        hair,
+        outfit,
+        hairStyle,
+        acc,
+        standUp: 0,
+        standTimer: 0,
+        jumpY: 0,
+        wavePhase: rand(0, Math.PI * 2),
+        chainDelay: 0
+      });
+    }
+  }
+
+  // --- Pigs (>= 5 initially, growing up to 9 playful pigs!) ---
+  const PIG_STYLES = [
+    { body: '#ffb5c8', ear: '#ff8fab', spot: null,      item: 'ribbon',  scale: 1.04 },
+    { body: '#ffc4b2', ear: '#ff9680', spot: '#b57659', item: 'none',    scale: 1.00 },
+    { body: '#ffb8d1', ear: '#f486ae', spot: null,      item: 'flower',  scale: 0.95 },
+    { body: '#ffd1dc', ear: '#ffa0b8', spot: '#594a4e', item: 'bowtie',  scale: 1.06 },
+    { body: '#ffadc2', ear: '#f27999', spot: null,      item: 'beret',   scale: 0.98 },
+    { body: '#ffc8dd', ear: '#ff94b8', spot: '#ffffff', item: 'crown',   scale: 1.15 },
+    { body: '#ffc0a8', ear: '#f58e6e', spot: '#8c5843', item: 'none',    scale: 0.94 },
+    { body: '#ffb3c6', ear: '#f27d9c', spot: null,      item: 'flower',  scale: 1.02 },
+    { body: '#ffd6e0', ear: '#ffa3ba', spot: '#6d5c63', item: 'bowtie',  scale: 0.96 }
+  ];
+
+  const pigs = [];
+  const MAX_PIGS = 9;
+
+  function createPig(index, spawnSide = null) {
+    const st = PIG_STYLES[index % PIG_STYLES.length];
+    const side = spawnSide !== null ? spawnSide : (index % 2 === 0 ? 0 : 1);
+    const homeX = side === 0 ? 86 + (index % 2) * 32 : 1194 - (index % 2) * 32;
+    const homeY = 582 + (index % 3) * 42;
+    return {
+      id: index,
+      x: homeX,
+      y: homeY,
+      vx: side === 0 ? rand(25, 55) : rand(-55, -25),
+      vy: rand(-20, 20),
+      homeX,
+      homeY,
+      bodyColor: st.body,
+      earColor: st.ear,
+      spotColor: st.spot,
+      item: st.item,
+      baseScale: st.scale,
+      facing: side === 0 ? 1 : -1,
+      state: index < 5 ? (index === 2 ? 'roam' : 'cushion') : 'roam',
+      legPhase: rand(0, Math.PI * 2),
+      earWiggle: 0,
+      surfTimer: 0,
+      surfPower: 0,
+      speedTrail: [],
+      isRoyalMount: false,
+      royalOrbitPhase: 0,
+      wanderTimer: rand(1.2, 3.6),
+      targetX: rand(260, 1020),
+      targetY: rand(340, 680),
+      bounceZ: 0,
+      bounceVz: 0,
+      hitCooldowns: new Map(),
+      popScale: 0.01
+    };
+  }
+
+  for (let i = 0; i < 5; i++) {
+    const p = createPig(i);
+    if (i === 2) {
+      p.x = 540;
+      p.y = 555;
+      p.state = 'roam';
+      p.targetX = 460;
+      p.targetY = 505;
+    }
+    pigs.push(p);
+  }
+
+  // --- Controlled Airborne Sheet Music (Fix 2: Max ~34 graceful sheets, smaller & airy so pigs/musicians ALWAYS stay crystal clear!) ---
+  const MAX_AIRBORNE_SHEETS = 36;
+  const airborneSheets = [];
+  const particles = [];
+  const floatingNotes = [];
+
+  function pickNearestMoundIndex(x) {
+    let best = 0;
+    let bestD = 9999;
+    for (let i = 0; i < paperMounds.length; i++) {
+      const d = Math.abs(paperMounds[i].x - x) + rand(-35, 35);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  function spawnSheets(x, y, count, burstPower = 1) {
+    Sound.paperFlutter();
+    for (let i = 0; i < count; i++) {
+      // If cap is reached, immediately settle oldest airborne sheet onto its floor mound so accumulation still grows!
+      if (airborneSheets.length >= MAX_AIRBORNE_SHEETS) {
+        const oldest = airborneSheets.shift();
+        addSheetToMound(oldest.targetMound, oldest.tint);
+      }
+      const targetMound = pickNearestMoundIndex(x + rand(-90, 90));
+      const m = paperMounds[targetMound];
+      const ang = rand(-Math.PI * 0.92, -Math.PI * 0.08);
+      const spd = rand(85, 225) * burstPower;
+      airborneSheets.push({
+        x: x + rand(-14, 14),
+        y: y + rand(-14, 8),
+        vx: Math.cos(ang) * spd + rand(-45, 45),
+        vy: Math.sin(ang) * spd - rand(45, 120),
+        targetMound,
+        destX: m.x + rand(-m.rx * 0.65, m.rx * 0.65),
+        destY: m.y - m.height * 0.45 + rand(-8, 8),
+        rot: rand(0, Math.PI * 2),
+        vrot: rand(-4.5, 4.5),
+        flipPhase: rand(0, Math.PI * 2),
+        flipSpeed: rand(5, 9),
+        swayPhase: rand(0, Math.PI * 2),
+        tint: rng() < 0.25 ? '#fff6de' : '#ffffff',
+        life: 0
+      });
+    }
+  }
+
+  function addSparkles(x, y, color, count = 8) {
+    for (let i = 0; i < count; i++) {
+      if (particles.length > 130) break;
+      const a = rand(0, Math.PI * 2);
+      const sp = rand(45, 175);
+      particles.push({
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 35,
+        r: rand(3.5, 7.5),
+        color,
+        life: 1,
+        decay: rand(1.1, 2.0),
+        kind: rng() < 0.45 ? 'star' : 'dot'
+      });
+    }
+  }
+
+  function spawnFloatingNote(x, y, color) {
+    if (floatingNotes.length > 40) return;
+    floatingNotes.push({
+      x, y,
+      vx: rand(-18, 18),
+      vy: rand(-48, -26),
+      color,
+      scale: rand(0.75, 1.2),
+      double: rng() < 0.5,
+      phase: rand(0, Math.PI * 2),
+      life: 1
+    });
+  }
+
+  // --- Chaos & Stage Progression ---
+  function addChaos(amount, fxX, fxY) {
+    chaosScore += amount;
+    const desiredPigs = Math.min(MAX_PIGS, 5 + Math.floor(chaosScore / 18));
+    while (pigs.length < desiredPigs) {
+      const np = createPig(pigs.length);
+      np.state = 'roam';
+      np.targetX = rand(300, 980);
+      np.targetY = rand(360, 610);
+      np.bounceVz = 180;
+      pigs.push(np);
+      Sound.oink(1.15, true);
+      addSparkles(np.x, np.y, '#ff8fab', 10);
+    }
+
+    let nextStage = stage;
+    if (chaosScore >= STAGE_THRESHOLDS[3]) nextStage = 4;
+    else if (chaosScore >= STAGE_THRESHOLDS[2]) nextStage = 3;
+    else if (chaosScore >= STAGE_THRESHOLDS[1]) nextStage = 2;
+
+    if (nextStage > stage) {
+      stage = nextStage;
+      stageFlash = 1.0;
+      Sound.fanfareStage(stage);
+      chandeliers.forEach((ch, idx) => {
+        ch.vel += (idx % 2 === 0 ? 1 : -1) * (1.2 + stage * 0.4);
+      });
+      spawnSheets(640, 220, stage === 4 ? 14 : 10, 1.15);
+
+      if (stage === 4) {
+        triggerGrandFinaleMount();
+      }
+    }
+    if (fxX !== undefined) {
+      addSparkles(fxX, fxY, '#ffd166', 6);
+    }
+  }
+
+  // --- Fix 1: Unmistakable Center-Stage Climax — Conductor Rides Giant Crowned Royal Pig ON & AROUND Center Podium! ---
+  function triggerGrandFinaleMount() {
+    if (conductor.ridingPigId !== -1) return;
+    let royal = pigs.find(p => p.item === 'crown') || pigs[0];
+    if (!royal) {
+      royal = createPig(5, 0);
+      pigs.push(royal);
+    }
+    // If player was dragging this pig, gently release it for the grand mount!
+    if (dragPig === royal) {
+      dragPig = null;
+      dragPointerId = null;
+    }
+    royal.item = 'crown';
+    royal.baseScale = 1.38; // Giant, heroic, unmistakable Royal Mount!
+    royal.isRoyalMount = true;
+    royal.state = 'royal_center';
+    royal.x = 640;
+    royal.y = 482;
+    royal.vx = 0;
+    royal.vy = 0;
+    royal.royalOrbitPhase = 0;
+    royal.bounceVz = 280;
+
+    conductor.ridingPigId = royal.id;
+    conductor.jumpVy = 260;
+
+    triggerFaceCollection(
+      conductor.ownerKey,
+      conductor.skin,
+      conductor.hair,
+      conductor.hairStyle,
+      conductor.acc,
+      'conductor',
+      640,
+      430
+    );
+    addSparkles(640, 460, '#ffd166', 28);
+    addSparkles(640, 460, '#ff7aa2', 20);
+    Sound.oink(1.22, true);
+
+    audience.forEach((a, idx) => {
+      a.chainDelay = 0.02 * (idx % 12) + 0.01;
+    });
+  }
+
+  // --- Startle & Chain Reaction Mechanics ---
+  function startleMusician(m, power = 1, allowChain = true) {
+    const fresh = m.surpriseTimer <= 0.15;
+    m.surpriseTimer = 2.6;
+    m.jumpVy = Math.max(m.jumpVy, 210 * power);
+    m.standTilt = (rng() < 0.5 ? -1 : 1) * rand(0.35, 0.7);
+
+    Sound.instrumentBurst(m.inst);
+    spawnFloatingNote(m.x, m.y - 45, '#ff6b9d');
+    spawnFloatingNote(m.x + rand(-18, 18), m.y - 55, '#ffd166');
+
+    // Moderate crisp sheet burst (3-5 sheets) so characters stay 100% readable while floor mounds build steadily!
+    const sheetBurst = m.standSheets > 0 ? randInt(3, 5) : randInt(2, 4);
+    if (m.standSheets > 0) m.standSheets = Math.max(1, m.standSheets - 1);
+    spawnSheets(m.x, m.y - 12, sheetBurst, 0.9 + power * 0.2);
+
+    if (!m.instFlying) {
+      m.instFlying = true;
+      m.instX = m.x;
+      m.instY = m.y - 24;
+      m.instVx = rand(-110, 110);
+      m.instVy = -rand(235, 330);
+      m.instVrot = (rng() < 0.5 ? -1 : 1) * rand(5, 9);
+      m.instReturnTimer = 2.4;
+    }
+
+    triggerFaceCollection(
+      m.ownerKey,
+      m.skin,
+      m.hair,
+      m.hairStyle,
+      m.acc,
+      'musician',
+      m.x,
+      m.y - 44
+    );
+    addChaos(fresh ? 5.5 : 3.0, m.x, m.y - 25);
+
+    if (allowChain) {
+      musicians.forEach(other => {
+        if (other.id === m.id) return;
+        const dist = Math.hypot(other.baseX - m.baseX, other.baseY - m.baseY);
+        if (dist < 155 && other.surpriseTimer < 0.6 && other.chainDelay <= 0) {
+          other.chainDelay = 0.13 + rand(0, 0.09);
+          other.chainPending = power * 0.85;
+        }
+      });
+    }
+  }
+
+  function startleConductor() {
+    conductor.surpriseTimer = 2.4;
+    conductor.jumpVy = 230;
+    conductor.standTilt = (rng() < 0.5 ? -1 : 1) * 0.5;
+    spawnSheets(conductor.x, conductor.y - 18, 6, 1.1);
+    Sound.instrumentBurst('harp');
+    triggerFaceCollection(
+      conductor.ownerKey,
+      conductor.skin,
+      conductor.hair,
+      conductor.hairStyle,
+      conductor.acc,
+      'conductor',
+      conductor.x,
+      conductor.y - 48
+    );
+    addChaos(7, conductor.x, conductor.y - 30);
+    if (conductor.ridingPigId !== -1) {
+      const mount = pigs.find(p => p.id === conductor.ridingPigId);
+      if (mount) {
+        mount.bounceVz = 260;
+        Sound.oink(1.22, true);
+      }
+    }
+  }
+
+  function startleAudienceMember(a, allowChain = true) {
+    const wasDown = a.standUp < 0.4;
+    a.standTimer = stage === 4 ? 8.0 : 3.6;
+    a.jumpY = 16;
+    // Audience members can also contribute surprised faces to the large collection!
+    if (a.id % 3 === 1) {
+      triggerFaceCollection(
+        a.ownerKey,
+        a.skin,
+        a.hair,
+        a.hairStyle,
+        a.acc,
+        'audience',
+        a.x,
+        a.y - 34
+      );
+    }
+    if (wasDown) {
+      addChaos(2.2, a.x, a.y - 28);
+      if (rng() < 0.45) spawnFloatingNote(a.x, a.y - 36, '#6cd4ff');
+    }
+    if (allowChain) {
+      audience.forEach(other => {
+        if (other.id === a.id || other.row !== a.row) return;
+        if (Math.abs(other.baseX - a.baseX) < 105 && other.standTimer < 1.0 && other.chainDelay <= 0) {
+          other.chainDelay = 0.11;
+        }
+      });
+    }
+  }
+
+  // --- Pointer / Touch Interaction ---
+  let dragPig = null;
+  let dragPointerId = null;
+  let dragOffsetX = 0;
+  let dragOffsetY = 0;
+  let dragHistory = [];
+
+  function findGrabbablePig(vx, vy) {
+    let best = null;
+    let bestDist = 76;
+    for (let i = pigs.length - 1; i >= 0; i--) {
+      const p = pigs[i];
+      if (p.isRoyalMount) continue; // Keep Royal Pig + Conductor proudly conducting at center stage!
+      const d = Math.hypot(p.x - vx, (p.y - p.bounceZ * 0.5) - vy);
+      if (d < bestDist) {
+        bestDist = d;
+        best = p;
+      }
+    }
+    return best;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    Sound.init();
+    const pt = toVirtual(e.clientX, e.clientY);
+
+    // Top HUD large face badge tap -> bouncy cheer!
+    if (pt.y < HUD_H) {
+      faceBadges.forEach((b, idx) => {
+        const bx = getBadgeSlotX(idx);
+        if (Math.hypot(pt.x - bx, pt.y - 37) < 28 && b.filled) {
+          b.popAnim = 1.0;
+          Sound.badgePop();
+          addSparkles(bx, 37, '#ffd166', 7);
+        }
+      });
+      return;
+    }
+
+    // Tapping the Royal Pig + Conductor duo in Stage 4 triggers a triumphant center-stage hop & fanfare!
+    if (conductor.ridingPigId !== -1) {
+      const mount = pigs.find(p => p.id === conductor.ridingPigId);
+      if (mount && Math.hypot(pt.x - mount.x, pt.y - (mount.y - 35)) < 85) {
+        mount.bounceVz = 290;
+        conductor.jumpVy = 180;
+        Sound.fanfareStage(4);
+        Sound.oink(1.25, true);
+        addSparkles(mount.x, mount.y - 45, '#ffd166', 18);
+        spawnSheets(mount.x, mount.y - 20, 6, 1.1);
+        return;
+      }
+    }
+
+    // Check Chandelier tap
+    for (const ch of chandeliers) {
+      const cx = ch.x + Math.sin(ch.angle) * ch.len;
+      const cy = ch.y + Math.cos(ch.angle) * ch.len;
+      if (Math.hypot(pt.x - cx, pt.y - cy) < 60) {
+        ch.vel += (pt.x < cx ? 1.8 : -1.8);
+        Sound.instrumentBurst('cymbals');
+        spawnSheets(cx, cy + 15, 6, 1.0);
+        addSparkles(cx, cy, '#fff3b0', 12);
+        addChaos(4, cx, cy);
+        return;
+      }
+    }
+
+    // Check Pig Grab
+    let p = findGrabbablePig(pt.x, pt.y);
+
+    // Tapping side velvet cushions spawns/grabs a pig immediately
+    if (!p && ((pt.x < 150 && pt.y > 510) || (pt.x > 1130 && pt.y > 510))) {
+      const side = pt.x < 640 ? 0 : 1;
+      if (pigs.length < MAX_PIGS) {
+        p = createPig(pigs.length, side);
+        p.x = pt.x;
+        p.y = pt.y;
+        pigs.push(p);
+      } else {
+        p = pigs.find(pg => !pg.isRoyalMount) || pigs[0];
+        if (p && !p.isRoyalMount) {
+          p.x = pt.x;
+          p.y = pt.y;
+        }
+      }
+    }
+
+    if (p && !p.isRoyalMount && dragPig === null) {
+      dragPig = p;
+      dragPointerId = e.pointerId;
+      p.state = 'drag';
+      p.bounceZ = 22;
+      p.speedTrail.length = 0;
+      dragOffsetX = p.x - pt.x;
+      dragOffsetY = p.y - pt.y;
+      dragHistory = [{ x: pt.x, y: pt.y, t: performance.now() }];
+      Sound.oink(1.08, true);
+      addSparkles(p.x, p.y, '#ff9ebb', 6);
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      return;
+    }
+
+    // Tap on a Sheet-Music Mound -> Call nearest pig to surf right across that mound!
+    for (const md of paperMounds) {
+      if (md.height > 8 && Math.hypot(pt.x - md.x, pt.y - md.y) < md.rx + 18) {
+        const surfer = pigs.find(pg => !pg.isRoyalMount && pg.state !== 'drag');
+        if (surfer) {
+          surfer.state = 'dash';
+          const ang = Math.atan2(md.y - surfer.y, md.x - surfer.x);
+          surfer.vx = Math.cos(ang) * 460;
+          surfer.vy = Math.sin(ang) * 460;
+          surfer.bounceVz = 170;
+          surfer.facing = surfer.vx >= 0 ? 1 : -1;
+          md.pulse = 1.0;
+          Sound.paperSlide(1.2);
+          addSparkles(md.x, md.y - md.height * 0.5, '#ffffff', 8);
+          return;
+        }
+      }
+    }
+
+    // General Tap anywhere -> Send nearest free pig zooming there!
+    const freePigs = pigs.filter(pg => !pg.isRoyalMount);
+    let runner = freePigs.find(pg => pg.state === 'cushion') || freePigs[randInt(0, Math.max(0, freePigs.length - 1))];
+    if (runner) {
+      runner.state = 'dash';
+      const dx = pt.x - runner.x;
+      const dy = pt.y - runner.y;
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      const spd = 430;
+      runner.vx = (dx / dist) * spd;
+      runner.vy = (dy / dist) * spd;
+      runner.bounceVz = 190;
+      runner.facing = runner.vx >= 0 ? 1 : -1;
+      Sound.oink(1.0 + rand(-0.1, 0.15), true);
+      addSparkles(pt.x, pt.y, '#ffd166', 8);
+    }
+
+    for (const m of musicians) {
+      if (Math.hypot(pt.x - m.x, pt.y - (m.y - 16)) < 48) {
+        startleMusician(m, 1.0, true);
+        break;
+      }
+    }
+    for (const a of audience) {
+      if (Math.hypot(pt.x - a.x, pt.y - (a.y - 12)) < 38) {
+        startleAudienceMember(a, true);
+        break;
+      }
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragPig || e.pointerId !== dragPointerId) return;
+    e.preventDefault();
+    const pt = toVirtual(e.clientX, e.clientY);
+    dragPig.x = Math.max(55, Math.min(VW - 55, pt.x + dragOffsetX * 0.35));
+    dragPig.y = Math.max(150, Math.min(VH - 38, pt.y + dragOffsetY * 0.35));
+    const now = performance.now();
+    dragHistory.push({ x: dragPig.x, y: dragPig.y, t: now });
+    while (dragHistory.length > 6 && now - dragHistory[0].t > 120) {
+      dragHistory.shift();
+    }
+    if (dragHistory.length >= 2) {
+      const dx = dragHistory[dragHistory.length - 1].x - dragHistory[0].x;
+      if (Math.abs(dx) > 4) dragPig.facing = dx > 0 ? 1 : -1;
+    }
+  }, { passive: false });
+
+  function finishDrag(e) {
+    if (!dragPig || (e && e.pointerId !== dragPointerId)) return;
+    const p = dragPig;
+    dragPig = null;
+    dragPointerId = null;
+
+    let vx = 0;
+    let vy = 0;
+    if (dragHistory.length >= 2) {
+      const first = dragHistory[0];
+      const last = dragHistory[dragHistory.length - 1];
+      const dtMs = Math.max(16, last.t - first.t);
+      vx = ((last.x - first.x) / dtMs) * 1000 * 0.85;
+      vy = ((last.y - first.y) / dtMs) * 1000 * 0.85;
+    }
+    const speed = Math.hypot(vx, vy);
+    p.state = 'dash';
+    p.bounceZ = 18;
+    p.bounceVz = 140;
+
+    if (speed > 110) {
+      const clamped = Math.min(660, Math.max(260, speed));
+      p.vx = (vx / speed) * clamped;
+      p.vy = (vy / speed) * clamped;
+    } else {
+      let target = null;
+      let bestD = 9999;
+      for (const m of musicians) {
+        const d = Math.hypot(m.x - p.x, m.y - p.y) + (m.surpriseTimer > 0.2 ? 240 : 0);
+        if (d < bestD) {
+          bestD = d;
+          target = m;
+        }
+      }
+      const tx = target ? target.x : 640;
+      const ty = target ? target.y : 420;
+      const ang = Math.atan2(ty - p.y, tx - p.x);
+      p.vx = Math.cos(ang) * 360;
+      p.vy = Math.sin(ang) * 360;
+    }
+    p.facing = p.vx >= 0 ? 1 : -1;
+    Sound.oink(1.12, true);
+    addChaos(2.5, p.x, p.y);
+  }
+
+  canvas.addEventListener('pointerup', finishDrag);
+  canvas.addEventListener('pointercancel', finishDrag);
+
+  // --- Simulation Update ---
+  function update(dt) {
+    globalTime += dt;
+    if (stageFlash > 0) stageFlash = Math.max(0, stageFlash - dt * 1.4);
+
+    // Decay mound bounce pulses
+    for (const md of paperMounds) {
+      if (md.pulse > 0) md.pulse = Math.max(0, md.pulse - dt * 2.8);
+    }
+
+    // Tempo & Background Concert Pulse
+    const bpm = stage === 1 ? 96 : (stage === 2 ? 118 : (stage === 3 ? 140 : 156));
+    const beatInterval = 60 / bpm;
+    beatTimer += dt;
+    batonPhase += dt * (bpm / 60) * Math.PI;
+    if (beatTimer >= beatInterval) {
+      beatTimer -= beatInterval;
+      beatCount++;
+      Sound.concertBeat(beatCount, stage);
+
+      const activeM = musicians[beatCount % musicians.length];
+      if (activeM && activeM.surpriseTimer <= 0.1 && !activeM.instFlying) {
+        spawnFloatingNote(activeM.x, activeM.y - 42, stage === 4 ? '#ffd166' : '#9ad1ff');
+      }
+      // Fix 2: Gentle, airy celebratory flutter in Stage 3/4 (capped at <= 18 ambient sheets so screen is NEVER cluttered!)
+      if (stage >= 3 && airborneSheets.length < 16 && beatCount % 2 === 0) {
+        spawnSheets(rand(240, 1040), rand(185, 290), 2, 0.7);
+      }
+    }
+
+    // Idle Autonomy (30+ seconds zero input still keeps pigs, lights, conductor, and music bustling!)
+    idleSpawnTimer -= dt;
+    if (idleSpawnTimer <= 0) {
+      idleSpawnTimer = rand(4.8, 7.2);
+      const resting = pigs.find(p => !p.isRoyalMount && p.state === 'cushion');
+      if (resting) {
+        resting.state = 'roam';
+        resting.targetX = rand(260, 1020);
+        resting.targetY = rand(370, 560);
+        resting.bounceVz = 140;
+      } else {
+        const free = pigs.filter(p => !p.isRoyalMount && p.state === 'roam');
+        if (free.length > 0) {
+          const wanderer = free[randInt(0, free.length - 1)];
+          // Prefer routing across grown sheet-music mounds so kids see pigs surf even during idle!
+          const tallMounds = paperMounds.filter(m => m.height > 12);
+          if (tallMounds.length > 0 && rng() < 0.65) {
+            const tm = tallMounds[randInt(0, tallMounds.length - 1)];
+            wanderer.state = 'dash';
+            const ang = Math.atan2(tm.y - wanderer.y, tm.x - wanderer.x);
+            wanderer.vx = Math.cos(ang) * 320;
+            wanderer.vy = Math.sin(ang) * 320;
+          } else {
+            wanderer.targetX = rand(240, 1040);
+            wanderer.targetY = rand(340, 620);
+          }
+          wanderer.bounceVz = 120;
+        }
+      }
+    }
+
+    // Update Chandeliers
+    for (const ch of chandeliers) {
+      const accel = -7.5 * Math.sin(ch.angle) - 1.4 * ch.vel;
+      ch.vel += accel * dt;
+      if (stage >= 3) ch.vel += Math.sin(globalTime * 2.5 + ch.x) * 0.35 * dt;
+      ch.angle += ch.vel * dt;
+    }
+
+    for (const u of flowerUrns) {
+      if (u.bounce > 0) u.bounce = Math.max(0, u.bounce - dt * 3);
+    }
+
+    // Update Musicians & Chain Timers
+    for (const m of musicians) {
+      if (m.chainDelay > 0) {
+        m.chainDelay -= dt;
+        if (m.chainDelay <= 0) {
+          startleMusician(m, m.chainPending || 0.85, true);
+          m.chainPending = 0;
+        }
+      }
+      if (m.surpriseTimer > 0) m.surpriseTimer = Math.max(0, m.surpriseTimer - dt);
+      if (m.jumpY > 0 || m.jumpVy !== 0) {
+        m.jumpY += m.jumpVy * dt;
+        m.jumpVy -= 760 * dt;
+        if (m.jumpY <= 0) {
+          m.jumpY = 0;
+          m.jumpVy = 0;
+        }
+      }
+      m.standTilt *= Math.pow(0.18, dt);
+
+      if (m.instFlying) {
+        m.instX += m.instVx * dt;
+        m.instY += m.instVy * dt;
+        m.instVy += 540 * dt;
+        m.instRot += m.instVrot * dt;
+
+        for (const ch of chandeliers) {
+          const cx = ch.x + Math.sin(ch.angle) * ch.len;
+          const cy = ch.y + Math.cos(ch.angle) * ch.len;
+          if (Math.hypot(m.instX - cx, m.instY - cy) < 46 && m.instVy < 120) {
+            ch.vel += (m.instVx >= 0 ? 1.4 : -1.4);
+            Sound.instrumentBurst('cymbals');
+            addSparkles(cx, cy, '#fff3b0', 8);
+          }
+        }
+
+        if (m.instY > m.baseY - 8 && m.instVy > 0) {
+          m.instY = m.baseY - 8;
+          m.instVy *= -0.45;
+          m.instVx *= 0.6;
+          m.instVrot *= 0.6;
+        }
+        m.instReturnTimer -= dt;
+        if (m.instReturnTimer <= 0) {
+          m.instX += (m.x - m.instX) * Math.min(1, dt * 8);
+          m.instY += ((m.y - 20) - m.instY) * Math.min(1, dt * 8);
+          if (Math.hypot(m.instX - m.x, m.instY - (m.y - 20)) < 10) {
+            m.instFlying = false;
+            m.instRot = 0;
+          }
+        }
+      }
+    }
+
+    // Update Audience
+    for (const a of audience) {
+      if (a.chainDelay > 0) {
+        a.chainDelay -= dt;
+        if (a.chainDelay <= 0) startleAudienceMember(a, false);
+      }
+      if (stage === 4) {
+        a.standTimer = Math.max(a.standTimer, 1.0);
+      }
+      if (a.standTimer > 0) {
+        a.standTimer -= dt;
+        a.standUp = Math.min(1, a.standUp + dt * 7.5);
+      } else {
+        a.standUp = Math.max(0, a.standUp - dt * 2.5);
+      }
+      if (a.jumpY > 0) a.jumpY = Math.max(0, a.jumpY - dt * 55);
+      a.wavePhase += dt * (stage === 4 ? 8.5 : 5.5);
+    }
+
+    // Update Pigs (Including Center-Stage Royal Mount & Visible Mound-Surfing Acceleration!)
+    for (const p of pigs) {
+      if (p.popScale < 1) p.popScale = Math.min(1, p.popScale + dt * 4.5);
+
+      for (const [k, v] of p.hitCooldowns.entries()) {
+        if (v - dt <= 0) p.hitCooldowns.delete(k);
+        else p.hitCooldowns.set(k, v - dt);
+      }
+
+      if (p.state === 'drag') {
+        p.legPhase += dt * 22;
+        p.earWiggle = Math.sin(globalTime * 18) * 0.35;
+        continue;
+      }
+
+      if (p.bounceZ > 0 || p.bounceVz !== 0) {
+        p.bounceZ += p.bounceVz * dt;
+        p.bounceVz -= 680 * dt;
+        if (p.bounceZ <= 0) {
+          p.bounceZ = 0;
+          p.bounceVz = 0;
+        }
+      }
+
+      // Fix 1: Royal Mount stays right at Center Stage on/around the Podium in a joyful figure-8 prance!
+      if (p.isRoyalMount) {
+        p.royalOrbitPhase += dt * 1.45;
+        const targetX = 640 + Math.sin(p.royalOrbitPhase) * 82;
+        const targetY = 478 + Math.sin(p.royalOrbitPhase * 2) * 14;
+        const dx = targetX - p.x;
+        const dy = targetY - p.y;
+        p.x += dx * Math.min(1, dt * 6);
+        p.y += dy * Math.min(1, dt * 6);
+        if (Math.abs(Math.cos(p.royalOrbitPhase)) > 0.15) {
+          p.facing = Math.cos(p.royalOrbitPhase) >= 0 ? 1 : -1;
+        }
+        p.legPhase += dt * 13;
+        p.earWiggle = Math.sin(globalTime * 8) * 0.25;
+        // Rhythmic celebratory hops on beat!
+        if (p.bounceZ === 0 && Math.sin(batonPhase) > 0.92) {
+          p.bounceVz = 135;
+        }
+        continue;
+      }
+
+      // Check Sheet-Music Mound Underneath Pig -> Bigger Mound = Dramatic Visible Turbo Slide!
+      const moundInfo = getMoundLevelAt(p.x, p.y);
+      if (moundInfo.level > 0.14 && p.state !== 'cushion') {
+        const wasSurfing = p.surfTimer > 0.05;
+        p.surfTimer = 0.55;
+        p.surfPower = Math.max(p.surfPower * 0.9, moundInfo.level);
+        if (moundInfo.mound) moundInfo.mound.pulse = Math.max(moundInfo.mound.pulse, 0.45);
+
+        // Kick velocity up noticeably when hitting a tall sheet-music mountain!
+        const curSpd = Math.hypot(p.vx, p.vy);
+        const targetMinSpd = 260 + p.surfPower * 340; // Up to ~680 px/s turbo slide on big mountains!
+        if (curSpd < targetMinSpd) {
+          const dirX = curSpd > 5 ? p.vx / curSpd : p.facing;
+          const dirY = curSpd > 5 ? p.vy / curSpd : 0;
+          const blended = curSpd + (targetMinSpd - curSpd) * Math.min(1, dt * 11);
+          p.vx = dirX * blended;
+          p.vy = dirY * blended;
+          p.state = 'dash';
+        }
+        if (!wasSurfing) {
+          Sound.paperSlide(0.8 + p.surfPower * 0.6);
+          // Scatter 1-2 joyful wake sheets when carving through a big mound
+          if (moundInfo.mound && moundInfo.mound.height > 18 && airborneSheets.length < 26) {
+            spawnSheets(p.x, p.y, 2, 0.65);
+          }
+        }
+      } else if (p.surfTimer > 0) {
+        p.surfTimer = Math.max(0, p.surfTimer - dt);
+        if (p.surfTimer <= 0) p.surfPower = 0;
+      }
+
+      // Record visible speed-streak trail while surfing!
+      if (p.surfTimer > 0) {
+        p.speedTrail.push({ x: p.x - p.facing * 18, y: p.y + 8, life: 1.0, power: p.surfPower });
+        if (p.speedTrail.length > 10) p.speedTrail.shift();
+      }
+      for (let ti = p.speedTrail.length - 1; ti >= 0; ti--) {
+        p.speedTrail[ti].life -= dt * 3.8;
+        if (p.speedTrail[ti].life <= 0) p.speedTrail.splice(ti, 1);
+      }
+
+      if (p.state === 'cushion') {
+        p.legPhase += dt * 3.2;
+        p.earWiggle = Math.sin(globalTime * 4 + p.id) * 0.15;
+        p.x += (p.homeX - p.x) * dt * 2.5;
+        p.y += (p.homeY - p.y) * dt * 2.5;
+      } else if (p.state === 'dash') {
+        // Multiplier scales visibly with mound size (up to 1.85x speed!)
+        const surfMultiplier = p.surfTimer > 0 ? (1.15 + p.surfPower * 0.65) : 1.0;
+        p.x += p.vx * surfMultiplier * dt;
+        p.y += p.vy * surfMultiplier * dt;
+
+        const friction = p.surfTimer > 0 ? 0.35 : 1.35;
+        p.vx *= Math.exp(-friction * dt);
+        p.vy *= Math.exp(-friction * dt);
+
+        if (p.x < 75) { p.x = 75; p.vx = Math.abs(p.vx) * 0.88; p.facing = 1; }
+        if (p.x > VW - 75) { p.x = VW - 75; p.vx = -Math.abs(p.vx) * 0.88; p.facing = -1; }
+        if (p.y < 268) { p.y = 268; p.vy = Math.abs(p.vy) * 0.88; }
+        if (p.y > VH - 44) { p.y = VH - 44; p.vy = -Math.abs(p.vy) * 0.88; }
+
+        const spd = Math.hypot(p.vx, p.vy);
+        p.legPhase += dt * (8 + spd * 0.045);
+        if (Math.abs(p.vx) > 8) p.facing = p.vx > 0 ? 1 : -1;
+
+        if (spd < 65 && p.surfTimer <= 0.05) {
+          p.state = 'roam';
+          p.wanderTimer = rand(1.0, 2.6);
+          p.targetX = rand(210, 1070);
+          p.targetY = rand(300, 710);
+        }
+      } else {
+        // 'roam'
+        p.wanderTimer -= dt;
+        if (p.wanderTimer <= 0) {
+          p.wanderTimer = rand(1.8, 4.0);
+          // Drawn toward sheet-music mounds if mounds exist!
+          const activeMounds = paperMounds.filter(m => m.height > 10);
+          if (activeMounds.length > 0 && rng() < 0.5) {
+            const pick = activeMounds[randInt(0, activeMounds.length - 1)];
+            p.targetX = pick.x + rand(-40, 40);
+            p.targetY = pick.y + rand(-15, 15);
+          } else {
+            p.targetX = rand(190, 1090);
+            p.targetY = rand(300, 720);
+          }
+        }
+        const dx = p.targetX - p.x;
+        const dy = p.targetY - p.y;
+        const dist = Math.hypot(dx, dy);
+        const roamSpd = 98 * (p.surfTimer > 0 ? (1.25 + p.surfPower * 0.6) : 1.0);
+        if (dist > 12) {
+          p.vx = (dx / dist) * roamSpd;
+          p.vy = (dy / dist) * roamSpd;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          if (Math.abs(p.vx) > 5) p.facing = p.vx > 0 ? 1 : -1;
+          p.legPhase += dt * 9;
+        } else {
+          p.legPhase += dt * 3;
+        }
+      }
+
+      // Collisions with Musicians
+      const hitRadius = p.surfTimer > 0 ? 60 : 48;
+      for (const m of musicians) {
+        const key = 'm' + m.id;
+        if (p.hitCooldowns.has(key)) continue;
+        if (Math.hypot(p.x - m.x, p.y - m.y) < hitRadius) {
+          p.hitCooldowns.set(key, 1.1);
+          p.bounceVz = Math.max(p.bounceVz, 135);
+          Sound.oink(0.95 + (p.id % 4) * 0.08, false);
+          startleMusician(m, p.surfTimer > 0 ? 1.3 : 1.0, true);
+        }
+      }
+
+      // Collision with Conductor
+      if (!p.hitCooldowns.has('cond')) {
+        if (Math.hypot(p.x - conductor.x, p.y - conductor.y) < 52) {
+          p.hitCooldowns.set('cond', 1.3);
+          p.bounceVz = 150;
+          startleConductor();
+        }
+      }
+
+      // Collisions with Flower Urns
+      for (let ui = 0; ui < flowerUrns.length; ui++) {
+        const u = flowerUrns[ui];
+        const key = 'u' + ui;
+        if (!p.hitCooldowns.has(key) && Math.hypot(p.x - u.x, p.y - u.y) < 46) {
+          p.hitCooldowns.set(key, 1.4);
+          u.bounce = 1.0;
+          addSparkles(u.x, u.y - 24, '#ff7aa2', 10);
+          Sound.badgePop();
+        }
+      }
+
+      // Collisions with Audience
+      for (const a of audience) {
+        const key = 'a' + a.id;
+        if (p.hitCooldowns.has(key)) continue;
+        if (Math.hypot(p.x - a.x, p.y - a.y) < 44) {
+          p.hitCooldowns.set(key, 1.2);
+          startleAudienceMember(a, true);
+        }
+      }
+    }
+
+    // Update Conductor Position
+    if (conductor.surpriseTimer > 0) conductor.surpriseTimer = Math.max(0, conductor.surpriseTimer - dt);
+    conductor.standTilt *= Math.pow(0.2, dt);
+    if (conductor.jumpY > 0 || conductor.jumpVy !== 0) {
+      conductor.jumpY += conductor.jumpVy * dt;
+      conductor.jumpVy -= 760 * dt;
+      if (conductor.jumpY <= 0) {
+        conductor.jumpY = 0;
+        conductor.jumpVy = 0;
+      }
+    }
+    if (conductor.ridingPigId !== -1) {
+      const mount = pigs.find(p => p.id === conductor.ridingPigId);
+      if (mount) {
+        conductor.ridePhase += dt * 10;
+        conductor.x = mount.x;
+        conductor.y = mount.y;
+      }
+    } else {
+      conductor.x = conductor.baseX;
+      conductor.y = conductor.baseY;
+    }
+
+    // Update Airborne Sheet Music -> Glide smoothly onto the 5 Stage Paper Mountains!
+    for (let i = airborneSheets.length - 1; i >= 0; i--) {
+      const s = airborneSheets[i];
+      s.life += dt;
+      s.swayPhase += dt * 4.4;
+      s.flipPhase += dt * s.flipSpeed;
+      s.vy += 195 * dt;
+      s.vy = Math.min(s.vy, 130);
+      s.vx *= Math.pow(0.35, dt);
+      // Gently steer toward target floor mound so mounds visibly stack higher!
+      const pullX = (s.destX - s.x) * 0.9;
+      s.x += (s.vx + pullX + Math.sin(s.swayPhase) * 48) * dt;
+      s.y += s.vy * dt;
+      s.rot += s.vrot * dt * 0.35;
+
+      if (s.y >= s.destY && s.vy > 0) {
+        addSheetToMound(s.targetMound, s.tint);
+        airborneSheets.splice(i, 1);
+      }
+    }
+
+    // Update Flying Face Collection Tokens -> Pop into Large Top Portraits!
+    for (let i = flyingFaceTokens.length - 1; i >= 0; i--) {
+      const tk = flyingFaceTokens[i];
+      tk.t += dt * 1.85;
+      if (tk.t >= 1) {
+        const b = faceBadges[tk.slotIdx];
+        if (b) {
+          b.filled = true;
+          b.ownerKey = tk.ownerKey;
+          b.skin = tk.skin;
+          b.hair = tk.hair;
+          b.hairStyle = tk.hairStyle;
+          b.accessory = tk.accessory;
+          b.role = tk.role;
+          b.popAnim = 1.0;
+        }
+        Sound.badgePop();
+        addSparkles(tk.tx, tk.ty, '#ffd166', 9);
+        flyingFaceTokens.splice(i, 1);
+      }
+    }
+
+    for (const b of faceBadges) {
+      if (b.popAnim > 0) b.popAnim = Math.max(0, b.popAnim - dt * 2.4);
+    }
+
+    // Update Sparkle Particles & Notes
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 220 * dt;
+      p.life -= p.decay * dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    for (let i = floatingNotes.length - 1; i >= 0; i--) {
+      const n = floatingNotes[i];
+      n.phase += dt * 5;
+      n.x += (n.vx + Math.sin(n.phase) * 18) * dt;
+      n.y += n.vy * dt;
+      n.life -= dt * 0.75;
+      if (n.life <= 0) floatingNotes.splice(i, 1);
+    }
+  }
+
+  // --- Procedural Drawing Helpers ---
+  function drawNoteShape(x, y, scale, color, isDouble) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    if (isDouble) {
+      ctx.beginPath();
+      ctx.ellipse(-6, 4, 4.5, 3.3, -0.3, 0, Math.PI * 2);
+      ctx.ellipse(6, 2, 4.5, 3.3, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-2.2, 3);
+      ctx.lineTo(-2.2, -10);
+      ctx.lineTo(9.8, -12);
+      ctx.lineTo(9.8, 1);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.ellipse(-2, 4, 4.8, 3.5, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(2, 3);
+      ctx.lineTo(2, -11);
+      ctx.quadraticCurveTo(9, -8, 7, -2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Smaller, crisp, slightly translucent airborne sheet so pigs & musicians NEVER get obscured!
+  function drawSheetPage(x, y, rot, scaleX, tint, alpha = 1, sizeMul = 0.82) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.scale(scaleX * sizeMul, sizeMul);
+    ctx.fillStyle = tint || '#ffffff';
+    ctx.strokeStyle = '#d4c5ae';
+    ctx.lineWidth = 1.3;
+    rrect(-12, -15, 24, 30, 2.5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#9aa5b8';
+    ctx.lineWidth = 1;
+    for (let l = -8; l <= 6; l += 4.5) {
+      ctx.beginPath();
+      ctx.moveTo(-7.5, l);
+      ctx.lineTo(7.5, l);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#5c677d';
+    ctx.beginPath();
+    ctx.arc(-3, -2, 1.9, 0, Math.PI * 2);
+    ctx.arc(3.5, 2.5, 1.9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Draw 3D Layered Sheet-Music Mountains on the Floor!
+  function drawPaperMounds() {
+    for (const m of paperMounds) {
+      if (m.height < 1.5) continue;
+      const h = m.height;
+      const progress = Math.min(1, h / m.maxH);
+      const bounceScale = 1 + Math.sin(m.pulse * Math.PI) * 0.08;
+
+      ctx.save();
+      ctx.translate(m.x, m.y);
+      ctx.scale(bounceScale, bounceScale);
+
+      // Soft warm ground shadow under the paper mountain
+      ctx.fillStyle = 'rgba(110, 65, 28, 0.22)';
+      ctx.beginPath();
+      ctx.ellipse(0, 6, m.rx * (0.65 + progress * 0.4), m.ry * (0.6 + progress * 0.35), 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Glowing icy-gold slip aura when mountain is tall enough to turbo-boost pigs!
+      if (progress > 0.22) {
+        const glowAlpha = 0.18 + progress * 0.25 + Math.sin(globalTime * 5 + m.x) * 0.06;
+        ctx.fillStyle = `rgba(255, 248, 195, ${glowAlpha})`;
+        ctx.beginPath();
+        ctx.ellipse(0, -h * 0.25, m.rx * (0.8 + progress * 0.38), m.ry + h * 0.55, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Main sculpted snow-white paper mountain dome
+      const moundW = m.rx * (0.6 + progress * 0.42);
+      const moundGrd = ctx.createLinearGradient(0, -h, 0, m.ry * 0.6);
+      moundGrd.addColorStop(0, '#ffffff');
+      moundGrd.addColorStop(0.65, '#fcf6e8');
+      moundGrd.addColorStop(1, '#e8dcc6');
+      ctx.fillStyle = moundGrd;
+      ctx.strokeStyle = '#d2c2a8';
+      ctx.lineWidth = 2;
+
+      ctx.beginPath();
+      ctx.moveTo(-moundW, 2);
+      ctx.quadraticCurveTo(-moundW * 0.55, -h * 0.95, 0, -h);
+      ctx.quadraticCurveTo(moundW * 0.55, -h * 0.95, moundW, 2);
+      ctx.quadraticCurveTo(0, m.ry * 0.85, -moundW, 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Layered individual sheet pages fanned across the mountain slope so kids clearly read it as piled sheet music!
+      for (const sh of m.sheets) {
+        drawSheetPage(sh.ox, sh.oy, sh.rot, 1, sh.tint, 0.96, 0.78);
+      }
+
+      // Shiny slippery highlight gleam curves on tall mountains!
+      if (progress > 0.3) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-moundW * 0.45, -h * 0.35);
+        ctx.quadraticCurveTo(0, -h * 0.78, moundW * 0.42, -h * 0.32);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+  }
+
+  function drawInstrument(kind, x, y, rot, scale = 1) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+
+    switch (kind) {
+      case 'timpani': {
+        for (const ox of [-14, 14]) {
+          ctx.fillStyle = '#d07a42';
+          ctx.beginPath();
+          ctx.arc(ox, 6, 13, 0, Math.PI);
+          ctx.fill();
+          ctx.fillStyle = '#fff5dc';
+          ctx.strokeStyle = '#9c5527';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.ellipse(ox, 6, 13, 4.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        break;
+      }
+      case 'cymbals': {
+        ctx.fillStyle = '#ffd24c';
+        ctx.strokeStyle = '#cc9618';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.ellipse(-7, 0, 5, 14, -0.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(7, 0, 5, 14, 0.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'tuba': {
+        ctx.strokeStyle = '#f4be37';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.ellipse(0, 4, 13, 16, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ffd55e';
+        ctx.beginPath();
+        ctx.moveTo(-4, -10);
+        ctx.lineTo(-17, -23);
+        ctx.lineTo(7, -23);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'trombone': {
+        ctx.strokeStyle = '#f5c23b';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(-18, -3);
+        ctx.lineTo(20, -3);
+        ctx.arc(20, 1, 4, -Math.PI * 0.5, Math.PI * 0.5);
+        ctx.lineTo(-10, 5);
+        ctx.stroke();
+        ctx.fillStyle = '#ffd766';
+        ctx.beginPath();
+        ctx.moveTo(-10, -4);
+        ctx.lineTo(-22, -10);
+        ctx.lineTo(-22, 2);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'horn': {
+        ctx.strokeStyle = '#f0b832';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(0, 0, 12, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ffd45e';
+        ctx.beginPath();
+        ctx.moveTo(8, 5);
+        ctx.lineTo(20, 14);
+        ctx.lineTo(13, 21);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'trumpet': {
+        ctx.strokeStyle = '#f7c844';
+        ctx.lineWidth = 3.6;
+        ctx.beginPath();
+        ctx.moveTo(-15, 0);
+        ctx.lineTo(12, 0);
+        ctx.stroke();
+        ctx.fillStyle = '#ffd966';
+        ctx.beginPath();
+        ctx.moveTo(9, 0);
+        ctx.lineTo(20, -8);
+        ctx.lineTo(20, 8);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'harp': {
+        ctx.strokeStyle = '#e8b339';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(-10, 18);
+        ctx.lineTo(-10, -20);
+        ctx.quadraticCurveTo(6, -16, 12, -8);
+        ctx.lineTo(-10, 18);
+        ctx.stroke();
+        ctx.strokeStyle = '#fff5d6';
+        ctx.lineWidth = 1.1;
+        for (let sx = -6; sx <= 6; sx += 3) {
+          ctx.beginPath();
+          ctx.moveTo(sx, -13);
+          ctx.lineTo(-8, 13);
+          ctx.stroke();
+        }
+        break;
+      }
+      case 'violin': {
+        ctx.fillStyle = '#c86428';
+        ctx.beginPath();
+        ctx.arc(-4, 4, 7.5, 0, Math.PI * 2);
+        ctx.arc(3, -3, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#5c2c12';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(6, -6);
+        ctx.lineTo(16, -16);
+        ctx.stroke();
+        ctx.strokeStyle = '#edd8b4';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-12, -10);
+        ctx.lineTo(14, 12);
+        ctx.stroke();
+        break;
+      }
+      case 'flute': {
+        ctx.strokeStyle = '#dce7f2';
+        ctx.lineWidth = 3.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-16, 0);
+        ctx.lineTo(18, 0);
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        for (let kx = -6; kx <= 10; kx += 5) {
+          ctx.beginPath();
+          ctx.arc(kx, 0, 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 'clarinet': {
+        ctx.strokeStyle = '#2d2936';
+        ctx.lineWidth = 4.2;
+        ctx.beginPath();
+        ctx.moveTo(-3, -14);
+        ctx.lineTo(6, 15);
+        ctx.stroke();
+        ctx.fillStyle = '#2d2936';
+        ctx.beginPath();
+        ctx.moveTo(4, 12);
+        ctx.lineTo(11, 19);
+        ctx.lineTo(2, 20);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'cello': {
+        ctx.fillStyle = '#bf5b24';
+        ctx.beginPath();
+        ctx.arc(0, 8, 11.5, 0, Math.PI * 2);
+        ctx.arc(0, -5, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#4a210b';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(0, -13);
+        ctx.lineTo(0, -25);
+        ctx.stroke();
+        break;
+      }
+      case 'contrabass': {
+        ctx.fillStyle = '#9e4519';
+        ctx.beginPath();
+        ctx.arc(0, 10, 15.5, 0, Math.PI * 2);
+        ctx.arc(0, -7, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#3d1908';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(0, -18);
+        ctx.lineTo(0, -34);
+        ctx.stroke();
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawCharacterHead(x, y, skin, hair, hairStyle, acc, surprised, joyful, scale = 1) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+
+    if (hairStyle === 4) {
+      ctx.fillStyle = hair;
+      ctx.beginPath();
+      ctx.arc(0, 2, 16.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Face circle
+    ctx.fillStyle = skin;
+    ctx.beginPath();
+    ctx.arc(0, 0, 13.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rosy cheeks
+    ctx.fillStyle = 'rgba(255, 110, 140, 0.5)';
+    ctx.beginPath();
+    ctx.arc(-7.5, 3, 3.3, 0, Math.PI * 2);
+    ctx.arc(7.5, 3, 3.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Hair top
+    ctx.fillStyle = hair;
+    if (hairStyle === 0) {
+      ctx.beginPath();
+      ctx.arc(0, -3, 14, Math.PI * 1.05, Math.PI * 1.95);
+      ctx.fill();
+    } else if (hairStyle === 1) {
+      ctx.beginPath();
+      ctx.arc(-5, -10, 7, 0, Math.PI * 2);
+      ctx.arc(5, -10, 7, 0, Math.PI * 2);
+      ctx.arc(0, -12, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (hairStyle === 2) {
+      ctx.beginPath();
+      ctx.arc(0, -4, 14, Math.PI, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, -16, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (hairStyle === 3) {
+      ctx.beginPath();
+      ctx.arc(-11, -3, 6.2, 0, Math.PI * 2);
+      ctx.arc(11, -3, 6.2, 0, Math.PI * 2);
+      ctx.arc(0, -9, 12.2, Math.PI, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(0, -4, 14, Math.PI, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Expressive Eyes & Eyebrows
+    if (surprised) {
+      // High arched surprised eyebrows!
+      ctx.strokeStyle = '#2b2533';
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(-5, -5.5, 3.8, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(5, -5.5, 3.8, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
+
+      // Big wide comical O-eyes!
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#2b2533';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(-5, -1.2, 4.5, 0, Math.PI * 2);
+      ctx.arc(5, -1.2, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#231e29';
+      ctx.beginPath();
+      ctx.arc(-5, -1.2, 1.9, 0, Math.PI * 2);
+      ctx.arc(5, -1.2, 1.9, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (joyful) {
+      ctx.strokeStyle = '#2b2533';
+      ctx.lineWidth = 2.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(-5, -0.5, 3.3, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(5, -0.5, 3.3, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#2b2533';
+      ctx.beginPath();
+      ctx.arc(-4.8, -1, 2.0, 0, Math.PI * 2);
+      ctx.arc(4.8, -1, 2.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Mouth
+    if (surprised) {
+      ctx.fillStyle = '#e04860';
+      ctx.beginPath();
+      ctx.ellipse(0, 6.5, 4.5, 5.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (joyful) {
+      ctx.fillStyle = '#e85a70';
+      ctx.beginPath();
+      ctx.arc(0, 4.5, 5.2, 0, Math.PI);
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = '#7a4e48';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 4.2, 2.8, 0.15, Math.PI - 0.15);
+      ctx.stroke();
+    }
+
+    if (acc === 1) {
+      const glassLift = surprised ? -4 : 0;
+      ctx.strokeStyle = '#d49e2a';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(-5, -1.5 + glassLift, 4.6, 0, Math.PI * 2);
+      ctx.arc(5, -1.5 + glassLift, 4.6, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (acc === 3) {
+      const hatLift = surprised ? -6 : 0;
+      ctx.fillStyle = '#ff6f91';
+      ctx.beginPath();
+      ctx.arc(6, -12 + hatLift, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath();
+      ctx.arc(6, -12 + hatLift, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawPig(p) {
+    // Draw vivid paper-surfing wind streaks & sheet wake behind turbo-sliding pigs!
+    if (p.speedTrail.length > 1) {
+      ctx.save();
+      for (let i = 0; i < p.speedTrail.length; i++) {
+        const tr = p.speedTrail[i];
+        ctx.globalAlpha = Math.max(0, tr.life * 0.65);
+        ctx.strokeStyle = tr.power > 0.6 ? '#ffd166' : '#ffffff';
+        ctx.lineWidth = 3 + tr.power * 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(tr.x, tr.y - 6);
+        ctx.lineTo(tr.x - p.facing * (18 + tr.power * 26), tr.y - 6);
+        ctx.moveTo(tr.x + p.facing * 4, tr.y + 6);
+        ctx.lineTo(tr.x - p.facing * (14 + tr.power * 22), tr.y + 6);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    ctx.save();
+    const zLift = p.bounceZ;
+    // Soft ground shadow
+    ctx.fillStyle = 'rgba(70, 42, 35, 0.20)';
+    ctx.beginPath();
+    const shScale = Math.max(0.55, 1 - zLift / 150) * p.baseScale * p.popScale;
+    ctx.ellipse(p.x, p.y + 18, 28 * shScale, 10 * shScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Visible Sheet-Music Surfboard Sled underneath pig when sliding fast over paper mountains!
+    if (p.surfTimer > 0 && zLift < 14) {
+      drawSheetPage(p.x - p.facing * 3, p.y + 15, p.facing * 0.22, 1.5, '#ffffff', 0.98, 1.0);
+    }
+
+    ctx.translate(p.x, p.y - zLift);
+    const sc = p.baseScale * p.popScale;
+    ctx.scale(p.facing * sc, sc);
+
+    if (p.state === 'drag') {
+      ctx.rotate(Math.sin(p.legPhase * 0.5) * 0.12);
+    } else if (p.surfTimer > 0) {
+      ctx.rotate(-0.15);
+    }
+
+    // Curly tail
+    ctx.strokeStyle = p.earColor;
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-25, -4);
+    ctx.bezierCurveTo(-36, -14, -34, -2, -29, -8);
+    ctx.quadraticCurveTo(-34, -15, -38, -10);
+    ctx.stroke();
+
+    // 4 Trotting legs (stretched out like a surfer when paper-surfing!)
+    const legSwing = p.surfTimer > 0 ? 11 : Math.sin(p.legPhase) * 6;
+    ctx.fillStyle = p.earColor;
+    for (const lx of [-15, -7, 9, 17]) {
+      const sw = p.surfTimer > 0
+        ? (lx < 0 ? 10 : -10)
+        : (lx < 0 ? legSwing : -legSwing) * (lx % 2 === 0 ? 1 : -0.7);
+      ctx.save();
+      ctx.translate(lx, 12);
+      ctx.rotate(sw * 0.06);
+      rrect(-3.5, 0, 7, 11, 3);
+      ctx.fill();
+      ctx.fillStyle = '#8c5362';
+      rrect(-3.5, 8, 7, 3.5, 1.5);
+      ctx.fill();
+      ctx.fillStyle = p.earColor;
+      ctx.restore();
+    }
+
+    // Plump rosy body
+    ctx.fillStyle = p.bodyColor;
+    ctx.strokeStyle = 'rgba(180, 80, 110, 0.25)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 28, 20, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    if (p.spotColor) {
+      ctx.fillStyle = p.spotColor;
+      ctx.globalAlpha = 0.45;
+      ctx.beginPath();
+      ctx.ellipse(-8, -5, 9, 7, 0.3, 0, Math.PI * 2);
+      ctx.ellipse(6, 5, 6, 5, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    // Royal crimson-and-gold saddle blanket + golden stirrups when carrying Conductor!
+    if (p.isRoyalMount) {
+      ctx.fillStyle = '#d92648';
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 2.6;
+      rrect(-16, -19, 28, 22, 5);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Floppy ears
+    ctx.save();
+    ctx.translate(12, -15);
+    ctx.rotate(p.earWiggle - 0.25);
+    ctx.fillStyle = p.earColor;
+    ctx.beginPath();
+    ctx.ellipse(0, -4, 6.5, 9.5, 0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(20, -13);
+    ctx.rotate(-p.earWiggle + 0.25);
+    ctx.fillStyle = p.earColor;
+    ctx.beginPath();
+    ctx.ellipse(0, -4, 5.8, 8.5, 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Eyes
+    ctx.fillStyle = '#2b1e24';
+    if (p.state === 'drag' || p.surfTimer > 0 || stage === 4) {
+      ctx.strokeStyle = '#2b1e24';
+      ctx.lineWidth = 2.3;
+      ctx.beginPath();
+      ctx.arc(17, -5, 3.6, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.arc(17, -5, 2.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(18, -6, 1.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = 'rgba(255, 105, 140, 0.5)';
+    ctx.beginPath();
+    ctx.arc(14, 2, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Snout
+    ctx.fillStyle = p.earColor;
+    ctx.beginPath();
+    ctx.ellipse(27, -1, 7.5, 6.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#a34864';
+    ctx.beginPath();
+    ctx.ellipse(25.5, -1, 1.6, 2.4, 0, 0, Math.PI * 2);
+    ctx.ellipse(29.2, -1, 1.6, 2.4, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#9e4760';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(21, 3.5, 3.5, 0.1, Math.PI * 0.85);
+    ctx.stroke();
+
+    // Accessories
+    if (p.item === 'crown') {
+      ctx.fillStyle = '#ffd147';
+      ctx.strokeStyle = '#d49415';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(9, -18);
+      ctx.lineTo(10, -29);
+      ctx.lineTo(15, -22);
+      ctx.lineTo(19, -31);
+      ctx.lineTo(23, -22);
+      ctx.lineTo(27, -28);
+      ctx.lineTo(26, -18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (p.item === 'bowtie') {
+      ctx.fillStyle = '#4ea8de';
+      ctx.beginPath();
+      ctx.moveTo(16, 10);
+      ctx.lineTo(10, 6);
+      ctx.lineTo(10, 14);
+      ctx.closePath();
+      ctx.moveTo(16, 10);
+      ctx.lineTo(22, 6);
+      ctx.lineTo(22, 14);
+      ctx.closePath();
+      ctx.fill();
+    } else if (p.item === 'flower') {
+      ctx.fillStyle = '#fff066';
+      for (let a = 0; a < 5; a++) {
+        const ang = (a / 5) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(13 + Math.cos(ang) * 4, -19 + Math.sin(ang) * 4, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#ff7b54';
+      ctx.beginPath();
+      ctx.arc(13, -19, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.item === 'ribbon') {
+      ctx.fillStyle = '#ff4d79';
+      ctx.beginPath();
+      ctx.arc(11, -19, 4, 0, Math.PI * 2);
+      ctx.arc(18, -18, 4, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.item === 'beret') {
+      ctx.fillStyle = '#7b61ff';
+      ctx.beginPath();
+      ctx.ellipse(15, -20, 10, 5, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  // Fix 1: Dedicated Composite Drawing for the Royal Pig + Astride Conductor at Center Stage!
+  function drawRoyalMountWithConductor(mount) {
+    // Festive golden spotlight pool around the center-stage Pig-Riding Maestro!
+    ctx.save();
+    const glowR = 92 + Math.sin(globalTime * 5) * 8;
+    const spotGrd = ctx.createRadialGradient(mount.x, mount.y - 10, 10, mount.x, mount.y - 10, glowR);
+    spotGrd.addColorStop(0, 'rgba(255, 238, 150, 0.48)');
+    spotGrd.addColorStop(0.6, 'rgba(255, 200, 130, 0.18)');
+    spotGrd.addColorStop(1, 'rgba(255, 200, 130, 0)');
+    ctx.fillStyle = spotGrd;
+    ctx.beginPath();
+    ctx.arc(mount.x, mount.y - 10, glowR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 1. Draw the giant crowned Royal Pig first
+    drawPig(mount);
+
+    // 2. Draw the Conductor clearly seated ASTRIDE the Royal Pig's saddle, legs gripping, waving batons!
+    const cx = mount.x - mount.facing * 4;
+    const cy = mount.y - mount.bounceZ - 32 - conductor.jumpY * 0.4;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // Astride trouser leg & polished shoe gripping pig's flank + golden stirrup!
+    ctx.strokeStyle = '#1d192b';
+    ctx.lineWidth = 7.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 10);
+    ctx.quadraticCurveTo(mount.facing * 10, 20, mount.facing * 6, 30);
+    ctx.stroke();
+
+    // Golden stirrup & boot
+    ctx.fillStyle = '#110e1a';
+    ctx.beginPath();
+    ctx.ellipse(mount.facing * 8, 31, 6.5, 3.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffd166';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-mount.facing * 2, 12);
+    ctx.lineTo(mount.facing * 6, 30);
+    ctx.stroke();
+
+    // Flowing Maestro Tailcoat tails fluttering behind!
+    const tailFlutter = Math.sin(globalTime * 11) * 5;
+    ctx.fillStyle = '#252138';
+    ctx.beginPath();
+    ctx.moveTo(-mount.facing * 10, 4);
+    ctx.lineTo(-mount.facing * 26, 20 + tailFlutter);
+    ctx.lineTo(-mount.facing * 14, 22 + tailFlutter * 0.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Maestro Coat Torso (Enlarged 1.24x for unmistakable center-stage readability!)
+    ctx.scale(1.22, 1.22);
+    ctx.fillStyle = '#252138';
+    ctx.beginPath();
+    ctx.moveTo(-16, 12);
+    ctx.lineTo(-13, -14);
+    ctx.lineTo(13, -14);
+    ctx.lineTo(16, 12);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp white dress shirt & bright red festive bowtie
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(-6, -12);
+    ctx.lineTo(6, -12);
+    ctx.lineTo(0, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ff3b6b';
+    ctx.beginPath();
+    ctx.arc(-3, -10, 3, 0, Math.PI * 2);
+    ctx.arc(3, -10, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Enthusiastic Dual Conducting Arms + Glowing Golden Batons!
+    const waveL = Math.sin(batonPhase * 1.15) * 0.95;
+    const waveR = Math.cos(batonPhase * 1.15) * 0.95;
+    const lx = -23;
+    const ly = -16 + Math.sin(batonPhase * 1.15) * 11;
+    const rx = 23;
+    const ry = -18 + Math.cos(batonPhase * 1.15) * 11;
+
+    ctx.strokeStyle = '#252138';
+    ctx.lineWidth = 5.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-12, -8);
+    ctx.lineTo(lx, ly);
+    ctx.moveTo(12, -8);
+    ctx.lineTo(rx, ry);
+    ctx.stroke();
+
+    // White gloves
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(lx, ly, 3.8, 0, Math.PI * 2);
+    ctx.arc(rx, ry, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Glowing Golden Batons with Star Tips!
+    ctx.strokeStyle = '#fff5b8';
+    ctx.lineWidth = 3.2;
+    const tipRx = rx + Math.cos(waveR - 1.0) * 24;
+    const tipRy = ry + Math.sin(waveR - 1.0) * 24;
+    const tipLx = lx - Math.cos(waveL - 1.0) * 24;
+    const tipLy = ly + Math.sin(waveL - 1.0) * 24;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry);
+    ctx.lineTo(tipRx, tipRy);
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(tipLx, tipLy);
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffd166';
+    ctx.beginPath();
+    ctx.arc(tipRx, tipRy, 3.8, 0, Math.PI * 2);
+    ctx.arc(tipLx, tipLy, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Beaming Maestro Head
+    drawCharacterHead(0, -26, conductor.skin, conductor.hair, conductor.hairStyle, conductor.acc, false, true, 1.12);
+    ctx.restore();
+  }
+
+  function drawMusicStand(x, y, tilt, sheetCount, grand = false) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(tilt);
+    ctx.strokeStyle = grand ? '#d69e2e' : '#3a3447';
+    ctx.lineWidth = grand ? 3.5 : 2.6;
+    ctx.beginPath();
+    ctx.moveTo(0, 16);
+    ctx.lineTo(0, -6);
+    ctx.moveTo(-10, 18);
+    ctx.lineTo(0, 13);
+    ctx.lineTo(10, 18);
+    ctx.stroke();
+
+    ctx.fillStyle = grand ? '#c78a1e' : '#433b52';
+    rrect(grand ? -20 : -15, -19, grand ? 40 : 30, grand ? 17 : 14, 3);
+    ctx.fill();
+
+    if (sheetCount > 0) {
+      ctx.fillStyle = '#ffffff';
+      rrect(grand ? -17 : -12, -21, grand ? 16 : 11, grand ? 16 : 13, 1.5);
+      rrect(1, -21, grand ? 16 : 11, grand ? 16 : 13, 1.5);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // --- Main Render Routine ---
+  function render() {
+    ctx.save();
+    ctx.fillStyle = '#f9ebd2';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // 1. Concert Hall Wall Background
+    const wallGrd = ctx.createLinearGradient(0, HUD_H, 0, 545);
+    if (stage === 1) {
+      wallGrd.addColorStop(0, '#fff5df');
+      wallGrd.addColorStop(1, '#f5deb5');
+    } else if (stage === 2) {
+      wallGrd.addColorStop(0, '#fff2d1');
+      wallGrd.addColorStop(1, '#f9d59b');
+    } else if (stage === 3) {
+      wallGrd.addColorStop(0, '#ffe9c7');
+      wallGrd.addColorStop(1, '#ffc996');
+    } else {
+      wallGrd.addColorStop(0, '#fff0f5');
+      wallGrd.addColorStop(0.5, '#ffeab8');
+      wallGrd.addColorStop(1, '#ffd0a6');
+    }
+    ctx.fillStyle = wallGrd;
+    ctx.fillRect(0, HUD_H, VW, 490);
+
+    // 5 Classical Golden Wall Arches (Decorations 1..5)
+    for (const ax of wallArches) {
+      ctx.fillStyle = 'rgba(255, 250, 236, 0.55)';
+      ctx.strokeStyle = '#e5be73';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(ax, 204, 70, Math.PI, Math.PI * 2);
+      ctx.lineTo(ax + 70, 315);
+      ctx.lineTo(ax - 70, 315);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = '#dfa94b';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(ax, 190, 15, 0.2, Math.PI - 0.2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(ax - 14, 192);
+      ctx.quadraticCurveTo(ax - 19, 170, ax - 10, 166);
+      ctx.moveTo(ax + 14, 192);
+      ctx.quadraticCurveTo(ax + 19, 170, ax + 10, 166);
+      ctx.moveTo(ax - 4, 170);
+      ctx.lineTo(ax - 4, 204);
+      ctx.moveTo(ax, 170);
+      ctx.lineTo(ax, 205);
+      ctx.moveTo(ax + 4, 170);
+      ctx.lineTo(ax + 4, 204);
+      ctx.stroke();
+    }
+
+    // 4 Glowing Warm Wall Sconces (Decorations 6..9)
+    for (const sc of wallSconces) {
+      const pulse = 1 + Math.sin(globalTime * 4 + sc.x) * 0.08;
+      ctx.fillStyle = 'rgba(255, 224, 130, 0.35)';
+      ctx.beginPath();
+      ctx.arc(sc.x, sc.y - 8, 28 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#d49a35';
+      rrect(sc.x - 7, sc.y, 14, 18, 4);
+      ctx.fill();
+      ctx.fillStyle = '#fff9d2';
+      ctx.beginPath();
+      ctx.arc(sc.x, sc.y - 7, 9 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Dynamic Stage Spotlights
+    const beamCount = stage === 4 ? 5 : 3;
+    for (let i = 0; i < beamCount; i++) {
+      const bx = 240 + (i / (beamCount - 1)) * 800;
+      const sway = Math.sin(globalTime * (0.9 + stage * 0.35) + i * 1.7) * (65 + stage * 22);
+      const colors = stage === 4
+        ? ['rgba(255,155,195,0.16)', 'rgba(255,230,130,0.20)', 'rgba(255,245,165,0.26)', 'rgba(175,245,175,0.16)', 'rgba(220,175,255,0.16)']
+        : ['rgba(255,242,185,0.16)', 'rgba(255,235,165,0.18)', 'rgba(255,242,185,0.16)'];
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.beginPath();
+      ctx.moveTo(bx, HUD_H);
+      ctx.lineTo(bx + sway - 135, 558);
+      ctx.lineTo(bx + sway + 135, 558);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 2. Curved Honey-Wood Concert Stage & Risers
+    ctx.fillStyle = '#c84b61';
+    ctx.fillRect(0, 524, VW, 296);
+    ctx.fillStyle = '#b53d53';
+    ctx.fillRect(0, 680, VW, 140);
+
+    ctx.fillStyle = '#8c4b2b';
+    ctx.beginPath();
+    ctx.moveTo(60, 278);
+    ctx.lineTo(VW - 60, 278);
+    ctx.lineTo(VW - 35, 528);
+    ctx.quadraticCurveTo(640, 590, 35, 528);
+    ctx.closePath();
+    ctx.fill();
+
+    const stageGrd = ctx.createLinearGradient(0, 260, 0, 558);
+    stageGrd.addColorStop(0, '#f3c382');
+    stageGrd.addColorStop(0.6, '#eab065');
+    stageGrd.addColorStop(1, '#dc9b4c');
+    ctx.fillStyle = stageGrd;
+    ctx.beginPath();
+    ctx.moveTo(65, 264);
+    ctx.lineTo(VW - 65, 264);
+    ctx.lineTo(VW - 40, 514);
+    ctx.quadraticCurveTo(640, 576, 40, 514);
+    ctx.closePath();
+    ctx.fill();
+
+    // Back Orchestra Wooden Riser Tier
+    ctx.fillStyle = '#d9984a';
+    ctx.beginPath();
+    ctx.ellipse(640, 328, 455, 72, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f5ca8c';
+    ctx.beginPath();
+    ctx.ellipse(640, 318, 450, 68, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 3. Back Row Musicians (row 0)
+    for (const m of musicians) {
+      if (m.row === 0) drawMusicianEntity(m);
+    }
+
+    // 4. Front Row Musicians (row 1)
+    for (const m of musicians) {
+      if (m.row === 1) drawMusicianEntity(m);
+    }
+
+    // 5. Layered Floor Sheet-Music Mountains (Drawn on stage apron in front of musicians & behind pigs so both mountains and characters look crisp!)
+    drawPaperMounds();
+
+    // 6. Conductor's Red-Velvet Podium & Stage Flower Urns (Decorations 10..11)
+    ctx.fillStyle = '#a82b44';
+    rrect(584, 476, 112, 36, 10);
+    ctx.fill();
+    ctx.fillStyle = '#e04866';
+    ctx.strokeStyle = '#ffd166';
+    ctx.lineWidth = 2.8;
+    rrect(588, 470, 104, 28, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    //Conductor's Music Stand (placed slightly behind podium when riding so it NEVER blocks the Royal Pig!)
+    if (conductor.ridingPigId === -1) {
+      drawMusicStand(640, 444, conductor.standTilt, conductor.standSheets, true);
+    }
+
+    for (const u of flowerUrns) {
+      ctx.save();
+      ctx.translate(u.x, u.y - Math.sin(u.bounce * Math.PI) * 10);
+      ctx.scale(1 + u.bounce * 0.12, 1 - u.bounce * 0.08);
+      ctx.fillStyle = '#e0a63a';
+      ctx.beginPath();
+      ctx.moveTo(-16, -4);
+      ctx.lineTo(16, -4);
+      ctx.lineTo(11, 18);
+      ctx.lineTo(-11, 18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#52b788';
+      ctx.beginPath();
+      ctx.arc(-12, -10, 10, 0, Math.PI * 2);
+      ctx.arc(12, -10, 10, 0, Math.PI * 2);
+      ctx.arc(0, -16, 12, 0, Math.PI * 2);
+      ctx.fill();
+      const cols = ['#ff5d8f', '#ffd166', '#ff8fab', '#ff9f1c'];
+      for (let f = 0; f < 5; f++) {
+        ctx.fillStyle = cols[f % cols.length];
+        ctx.beginPath();
+        ctx.arc(-12 + f * 6, -11 - (f % 2) * 7, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 7. Side Velvet Pig Waiting Cushions
+    for (const cx of [86, 1194]) {
+      ctx.fillStyle = '#9e2842';
+      ctx.beginPath();
+      ctx.ellipse(cx, 632, 66, 86, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#e6496b';
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(cx, 626, 60, 80, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 8. Airborne Sheet Music drawn BEHIND foreground pigs & conductor so characters stay 100% visible!
+    for (const s of airborneSheets) {
+      const flipScale = Math.max(0.24, Math.abs(Math.cos(s.flipPhase)));
+      drawSheetPage(s.x, s.y, s.rot, flipScale, s.tint, 0.88, 0.82);
+    }
+
+    // 9. Depth-Sorted Foreground Entities (Pigs, Center-Stage Royal Mount + Conductor, Audience)
+    const renderables = [];
+    for (const p of pigs) {
+      if (p === dragPig) continue;
+      if (p.isRoyalMount) {
+        renderables.push({ y: p.y + 4, type: 'royal_duo', obj: p });
+      } else {
+        renderables.push({ y: p.y, type: 'pig', obj: p });
+      }
+    }
+    if (conductor.ridingPigId === -1) {
+      renderables.push({ y: conductor.y + 2, type: 'conductor', obj: conductor });
+    }
+    for (const a of audience) {
+      renderables.push({ y: a.y, type: 'audience', obj: a });
+    }
+    renderables.sort((a, b) => a.y - b.y);
+
+    drawTheaterRowSeats(640);
+    drawTheaterRowSeats(742);
+
+    for (const item of renderables) {
+      if (item.type === 'royal_duo') {
+        drawRoyalMountWithConductor(item.obj);
+      } else if (item.type === 'pig') {
+        drawPig(item.obj);
+      } else if (item.type === 'conductor') {
+        drawStandingConductor();
+      } else {
+        drawAudienceEntity(item.obj);
+      }
+    }
+
+    // 10. Flying Tossed Instruments
+    for (const m of musicians) {
+      if (m.instFlying) {
+        drawInstrument(m.inst, m.instX, m.instY, m.instRot, 1.15);
+      }
+    }
+
+    // 11. Dragged Pig on Top
+    if (dragPig) {
+      ctx.strokeStyle = 'rgba(255, 209, 102, 0.85)';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([7, 6]);
+      ctx.beginPath();
+      ctx.ellipse(dragPig.x, dragPig.y + 18, 34, 14, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      drawPig(dragPig);
+    }
+
+    // 12. Proscenium Velvet Curtain Swags (6) & 3 Crystal Chandeliers (Decorations 12..20)
+    ctx.fillStyle = '#bd2846';
+    ctx.beginPath();
+    ctx.moveTo(0, HUD_H);
+    ctx.lineTo(72, HUD_H);
+    ctx.quadraticCurveTo(54, 320, 24, 540);
+    ctx.lineTo(0, 540);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(VW, HUD_H);
+    ctx.lineTo(VW - 72, HUD_H);
+    ctx.quadraticCurveTo(VW - 54, 320, VW - 24, 540);
+    ctx.lineTo(VW, 540);
+    ctx.closePath();
+    ctx.fill();
+
+    for (const sw of curtainSwags) {
+      ctx.fillStyle = '#d63354';
+      ctx.strokeStyle = '#a81e3b';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(sw.x - sw.w * 0.5, HUD_H);
+      ctx.quadraticCurveTo(sw.x, sw.y + 48, sw.x + sw.w * 0.5, HUD_H);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(sw.x, sw.y + 22);
+      ctx.lineTo(sw.x, sw.y + 36);
+      ctx.stroke();
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath();
+      ctx.arc(sw.x, sw.y + 38, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (const ch of chandeliers) {
+      ctx.save();
+      ctx.translate(ch.x, HUD_H);
+      ctx.rotate(ch.angle);
+      ctx.strokeStyle = '#e0a838';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, ch.len);
+      ctx.stroke();
+
+      ctx.translate(0, ch.len);
+      ctx.fillStyle = stage === 4 ? 'rgba(255, 235, 155, 0.35)' : 'rgba(255, 244, 195, 0.28)';
+      ctx.beginPath();
+      ctx.arc(0, 4, 46, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#eab338';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-34, 4);
+      ctx.quadraticCurveTo(0, 18, 34, 4);
+      ctx.moveTo(-22, -8);
+      ctx.quadraticCurveTo(0, 4, 22, -8);
+      ctx.stroke();
+
+      for (let c = 0; c < ch.crystals; c++) {
+        const t = (c / (ch.crystals - 1)) - 0.5;
+        const cx = t * 64;
+        const cy = 6 + Math.cos(t * 3) * 8;
+        const tw = 0.75 + 0.25 * Math.sin(globalTime * 6 + c * 1.3);
+        ctx.fillStyle = `rgba(205, 244, 255, ${tw})`;
+        ctx.beginPath();
+        ctx.arc(cx, cy + 7, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+        if (c % 2 === 0) {
+          ctx.fillStyle = '#fff8c9';
+          ctx.beginPath();
+          ctx.ellipse(cx, cy - 6, 2.8, 4.8, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    // 13. Floating Musical Notes & Sparkles
+    for (const n of floatingNotes) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, n.life));
+      drawNoteShape(n.x, n.y, n.scale, n.color, n.double);
+    }
+    ctx.globalAlpha = 1;
+
+    for (const p of particles) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, p.life));
+      ctx.fillStyle = p.color;
+      if (p.kind === 'star') {
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.life * 4);
+        ctx.beginPath();
+        for (let s = 0; s < 4; s++) {
+          const a = (s / 4) * Math.PI * 2;
+          ctx.lineTo(Math.cos(a) * p.r * 1.4, Math.sin(a) * p.r * 1.4);
+          ctx.lineTo(Math.cos(a + 0.78) * p.r * 0.5, Math.sin(a + 0.78) * p.r * 0.5);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    if (stageFlash > 0) {
+      ctx.fillStyle = `rgba(255, 240, 185, ${stageFlash * 0.28})`;
+      ctx.fillRect(0, HUD_H, VW, VH - HUD_H);
+    }
+
+    // 14. Bright Top Collection Strip with Big, Spacious Surprised-Face Portraits!
+    drawTopCollectionBar();
+
+    // Flying Face Collection Tokens animating into the big top portraits
+    for (const tk of flyingFaceTokens) {
+      const ease = 1 - Math.pow(1 - tk.t, 3);
+      const fx = tk.x + (tk.tx - tk.x) * ease;
+      const fy = tk.y + (tk.ty - tk.y) * ease - Math.sin(tk.t * Math.PI) * 70;
+      ctx.fillStyle = '#fff9e6';
+      ctx.strokeStyle = '#ffb703';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(fx, fy, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      drawCharacterHead(fx, fy + 2, tk.skin, tk.hair, tk.hairStyle, tk.accessory, true, false, 1.32);
+    }
+
+    ctx.restore();
+  }
+
+  function drawMusicianEntity(m) {
+    const sway = Math.sin(globalTime * (2.6 + stage * 0.8) + m.swayOffset) * (stage === 4 ? 5.5 : 2.5);
+    const bounce = stage === 4 ? Math.abs(Math.sin(batonPhase + m.id * 0.4)) * 7 : 0;
+    const mx = m.x + sway;
+    const my = m.y - m.jumpY - bounce;
+    const surprised = m.surpriseTimer > 0.15;
+    const joyful = !surprised && stage === 4;
+
+    ctx.fillStyle = '#8d5524';
+    rrect(m.x - 14, m.y - 8, 28, 22, 4);
+    ctx.fill();
+
+    ctx.fillStyle = m.suit;
+    ctx.beginPath();
+    ctx.moveTo(mx - 15, my + 16);
+    ctx.quadraticCurveTo(mx - 14, my - 10, mx, my - 10);
+    ctx.quadraticCurveTo(mx + 14, my - 10, mx + 15, my + 16);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(mx - 5, my - 9);
+    ctx.lineTo(mx + 5, my - 9);
+    ctx.lineTo(mx, my + 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#e63956';
+    ctx.beginPath();
+    ctx.arc(mx, my - 7, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = m.suit;
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    if (surprised) {
+      ctx.beginPath();
+      ctx.moveTo(mx - 12, my - 4);
+      ctx.lineTo(mx - 22, my - 22);
+      ctx.moveTo(mx + 12, my - 4);
+      ctx.lineTo(mx + 22, my - 22);
+      ctx.stroke();
+    }
+
+    drawCharacterHead(mx, my - 22, m.skin, m.hair, m.hairStyle, m.acc, surprised, joyful, 1.0);
+
+    if (!m.instFlying) {
+      const playBob = Math.sin(batonPhase * 1.5 + m.id) * 2.5;
+      drawInstrument(m.inst, mx + 6, my - 3 + playBob, sway * 0.03, 0.96);
+    }
+
+    drawMusicStand(m.x + (m.x < 640 ? 18 : -18), m.y + 12, m.standTilt, m.standSheets, false);
+  }
+
+  function drawStandingConductor() {
+    const cx = conductor.x;
+    const cy = conductor.y - conductor.jumpY;
+    const surprised = conductor.surpriseTimer > 0.15;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    ctx.fillStyle = '#252138';
+    ctx.beginPath();
+    ctx.moveTo(-17, 16);
+    ctx.lineTo(-13, -12);
+    ctx.lineTo(13, -12);
+    ctx.lineTo(17, 16);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#ff4d6d';
+    ctx.beginPath();
+    ctx.moveTo(-5, -10);
+    ctx.lineTo(5, -10);
+    ctx.lineTo(0, 4);
+    ctx.closePath();
+    ctx.fill();
+
+    const waveR = Math.cos(batonPhase) * 0.55;
+    const lx = -22;
+    const ly = -14 + Math.sin(batonPhase) * 10;
+    const rx = 23;
+    const ry = -16 + Math.cos(batonPhase) * 11;
+
+    ctx.strokeStyle = '#252138';
+    ctx.lineWidth = 5.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-12, -6);
+    ctx.lineTo(lx, ly);
+    ctx.moveTo(12, -6);
+    ctx.lineTo(rx, ry);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#fff5cc';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry);
+    ctx.lineTo(rx + Math.cos(waveR - 0.9) * 22, ry + Math.sin(waveR - 0.9) * 22);
+    ctx.stroke();
+
+    drawCharacterHead(0, -25, conductor.skin, conductor.hair, conductor.hairStyle, conductor.acc, surprised, false, 1.12);
+    ctx.restore();
+  }
+
+  function drawTheaterRowSeats(yRow) {
+    for (let c = 0; c < 12; c++) {
+      const t = c / 11;
+      const sx = 188 + t * 904 + (c >= 6 ? 14 : -14);
+      ctx.fillStyle = '#9e243e';
+      rrect(sx - 23, yRow - 18, 46, 36, 9);
+      ctx.fill();
+      ctx.fillStyle = '#d9385a';
+      ctx.strokeStyle = '#f2b866';
+      ctx.lineWidth = 1.6;
+      rrect(sx - 20, yRow - 15, 40, 30, 8);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  function drawAudienceEntity(a) {
+    const standLift = a.standUp * 18 + a.jumpY;
+    const bounce = (a.standUp > 0.3 || stage === 4) ? Math.abs(Math.sin(a.wavePhase)) * 5 : 0;
+    const ax = a.x;
+    const ay = a.y - standLift - bounce;
+    const surprised = a.standUp > 0.4 && stage < 4;
+    const joyful = stage === 4 && a.standUp > 0.2;
+
+    ctx.fillStyle = a.outfit;
+    ctx.beginPath();
+    ctx.moveTo(ax - 16, ay + 18);
+    ctx.quadraticCurveTo(ax - 15, ay - 6, ax, ay - 6);
+    ctx.quadraticCurveTo(ax + 15, ay - 6, ax + 16, ay + 18);
+    ctx.closePath();
+    ctx.fill();
+
+    if (a.standUp > 0.35) {
+      const w = Math.sin(a.wavePhase) * 8;
+      ctx.strokeStyle = a.outfit;
+      ctx.lineWidth = 4.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ax - 12, ay - 2);
+      ctx.lineTo(ax - 20 + w * 0.4, ay - 20);
+      ctx.moveTo(ax + 12, ay - 2);
+      ctx.lineTo(ax + 20 - w * 0.4, ay - 20);
+      ctx.stroke();
+    }
+
+    drawCharacterHead(ax, ay - 18, a.skin, a.hair, a.hairStyle, a.acc, surprised, joyful, 0.96);
+  }
+
+  // --- Fix 3: Large, Uncrowded, Easy-to-Read Surprised Face Collection Strip ---
+  function drawTopCollectionBar() {
+    const barGrd = ctx.createLinearGradient(0, 0, 0, HUD_H);
+    barGrd.addColorStop(0, '#fffdf7');
+    barGrd.addColorStop(1, '#f9ecd2');
+    ctx.fillStyle = barGrd;
+    ctx.fillRect(0, 0, VW, HUD_H);
+    ctx.fillStyle = '#e6c27a';
+    ctx.fillRect(0, HUD_H - 2.5, VW, 2.5);
+
+    // Left: 4 Clear Stage Medallions
+    for (let s = 1; s <= 4; s++) {
+      const mx = 36 + (s - 1) * 54;
+      const my = 33;
+      const unlocked = stage >= s;
+      const active = stage === s;
+      const pulse = active ? 1 + Math.sin(globalTime * 5) * 0.07 : 1;
+
+      ctx.save();
+      ctx.translate(mx, my);
+      ctx.scale(pulse, pulse);
+
+      ctx.fillStyle = unlocked ? (s === 4 ? '#ffe066' : '#fff3c4') : '#efe4ce';
+      ctx.strokeStyle = active ? '#ff5d8f' : (unlocked ? '#e09f24' : '#d5c7ad');
+      ctx.lineWidth = active ? 3.2 : 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 21, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.globalAlpha = unlocked ? 1 : 0.38;
+      if (s === 1) {
+        drawNoteShape(-2, 1, 0.95, '#4a5568', false);
+      } else if (s === 2) {
+        drawNoteShape(-5, 2, 0.8, '#f08c00', false);
+        drawNoteShape(6, -2, 0.8, '#e8590c', true);
+      } else if (s === 3) {
+        ctx.fillStyle = '#ff9ebb';
+        ctx.beginPath();
+        ctx.arc(0, 1, 11.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff7aa2';
+        ctx.beginPath();
+        ctx.ellipse(0, 3, 5.8, 4.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#9e3b5a';
+        ctx.beginPath();
+        ctx.arc(-2, 3, 1.2, 0, Math.PI * 2);
+        ctx.arc(2, 3, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Stage 4 Icon: Crowned Pig + Conductor Baton!
+        ctx.fillStyle = '#ff9ebb';
+        ctx.beginPath();
+        ctx.arc(0, 4, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffb703';
+        ctx.beginPath();
+        ctx.moveTo(-8, -4);
+        ctx.lineTo(-6, -13);
+        ctx.lineTo(0, -8);
+        ctx.lineTo(6, -13);
+        ctx.lineTo(8, -4);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Stage progress ribbon
+    const progRatio = Math.min(1, chaosScore / STAGE_THRESHOLDS[3]);
+    ctx.fillStyle = '#eadbc2';
+    rrect(18, 61, 198, 5, 2.5);
+    ctx.fill();
+    ctx.fillStyle = stage === 4 ? '#ff5d8f' : '#ffb703';
+    rrect(18, 61, Math.max(10, 198 * progRatio), 5, 2.5);
+    ctx.fill();
+
+    // Center: 12 BIG, Spacious Surprised-Face Portraits (Radius 26px = 52px Diameter, 62px Spacing!)
+    for (let i = 0; i < MAX_FACE_SLOTS; i++) {
+      const b = faceBadges[i];
+      const bx = getBadgeSlotX(i);
+      const by = 37;
+      const pop = 1 + Math.sin(b.popAnim * Math.PI) * 0.32;
+
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(pop, pop);
+
+      ctx.fillStyle = b.filled ? '#fff7d6' : '#f1e7d6';
+      ctx.strokeStyle = b.filled ? '#f49d1a' : '#d8cbb5';
+      ctx.lineWidth = b.filled ? 3.0 : 1.8;
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (b.filled) {
+        // Clip inside large medallion so big 1.35x surprised face fills the frame cleanly!
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(0, 0, 24.5, 0, Math.PI * 2);
+        ctx.clip();
+        drawCharacterHead(0, 3, b.skin, b.hair, b.hairStyle, b.accessory, true, false, 1.35);
+        ctx.restore();
+      } else {
+        // Subtle friendly silhouette waiting to be collected
+        ctx.fillStyle = '#ded1bc';
+        ctx.beginPath();
+        ctx.arc(0, 1, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#cbbca4';
+        ctx.beginPath();
+        ctx.arc(-4, -1, 1.8, 0, Math.PI * 2);
+        ctx.arc(4, -1, 1.8, 0, Math.PI * 2);
+        ctx.ellipse(0, 4.5, 2.5, 3.0, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Right: Visual Sheet-Music Mountain & Speed-Surfing Pig Gauge!
+    const gx = 1040;
+    ctx.fillStyle = '#f3e5cb';
+    ctx.strokeStyle = '#dfc28c';
+    ctx.lineWidth = 2.2;
+    rrect(gx, 10, 220, 54, 14);
+    ctx.fill();
+    ctx.stroke();
+
+    // Growing miniature paper mountain inside gauge
+    let avgMoundRatio = 0;
+    for (const m of paperMounds) avgMoundRatio += m.height / m.maxH;
+    avgMoundRatio = Math.min(1, avgMoundRatio / paperMounds.length);
+
+    const miniH = 6 + avgMoundRatio * 34;
+    const miniW = 36 + avgMoundRatio * 34;
+    const mx = gx + 76;
+    const my = 56;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#c8baa2';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(mx - miniW, my);
+    ctx.quadraticCurveTo(mx - miniW * 0.45, my - miniH, mx, my - miniH);
+    ctx.quadraticCurveTo(mx + miniW * 0.45, my - miniH, mx + miniW, my);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Mini surfing pig riding higher & faster on the gauge mountain as sheets accumulate!
+    const surfActive = avgMoundRatio > 0.15;
+    ctx.save();
+    ctx.translate(gx + 175, 37 - avgMoundRatio * 6);
+    if (surfActive) {
+      ctx.rotate(-0.15 + Math.sin(globalTime * (6 + avgMoundRatio * 10)) * 0.1);
+      // Speed lines behind mini pig!
+      ctx.strokeStyle = '#ffb703';
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      const lineLen = 8 + avgMoundRatio * 18;
+      ctx.beginPath();
+      ctx.moveTo(-16, -4);
+      ctx.lineTo(-16 - lineLen, -4);
+      ctx.moveTo(-15, 4);
+      ctx.lineTo(-15 - lineLen * 0.8, 4);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = surfActive ? 1 : 0.5;
+    ctx.fillStyle = '#ff9ebb';
+    ctx.beginPath();
+    ctx.arc(0, 0, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ff7aa2';
+    ctx.beginPath();
+    ctx.ellipse(5, 1, 5.2, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2b1e24';
+    ctx.beginPath();
+    ctx.arc(2, -3.5, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // --- Main Animation Loop (Clamped dt for safety) ---
+  let lastTime = performance.now();
+  function frame(now) {
+    const rawDt = (now - lastTime) / 1000;
+    lastTime = now;
+    const dt = Math.max(0.001, Math.min(0.05, rawDt));
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
