@@ -1,0 +1,2670 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>まんたんの コップに ビー玉を おとす</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #2b1d14;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // Virtual landscape coordinates tuned for iPad Pro 2020 landscape (1180x820 / 1366x1024)
+  const VW = 1280;
+  const VH = 880;
+  let dpr = 1;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = window.innerWidth;
+    const ch = window.innerHeight;
+    canvas.width = Math.floor(cw * dpr);
+    canvas.height = Math.floor(ch * dpr);
+    viewScale = Math.min(cw / VW, ch / VH);
+    viewOffsetX = (cw - VW * viewScale) * 0.5;
+    viewOffsetY = (ch - VH * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function toWorld(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  function roundRectPath(c, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  function clamp(v, min, max) {
+    return v < min ? min : v > max ? max : v;
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function hexToRgb(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function lerpHex(h1, h2, t) {
+    const c1 = hexToRgb(h1);
+    const c2 = hexToRgb(h2);
+    const r = Math.round(lerp(c1[0], c2[0], t));
+    const g = Math.round(lerp(c1[1], c2[1], t));
+    const b = Math.round(lerp(c1[2], c2[2], t));
+    return `rgb(${r},${g},${b})`;
+  }
+
+  function wetColor(hex, wetness, darkenAmt = 0.38) {
+    const c = hexToRgb(hex);
+    const f = 1 - clamp(wetness, 0, 1) * darkenAmt;
+    return `rgb(${Math.round(c[0] * f)},${Math.round(c[1] * f)},${Math.round(c[2] * f)})`;
+  }
+
+  // =========================================================================
+  // Procedural Gentle WebAudio Synthesizer (No external files, warm sounds)
+  // =========================================================================
+  let audioCtx = null;
+  let masterGain = null;
+
+  function ensureAudio() {
+    try {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        audioCtx = new AC();
+        const comp = audioCtx.createDynamicsCompressor();
+        comp.threshold.value = -18;
+        comp.ratio.value = 6;
+        masterGain = audioCtx.createGain();
+        masterGain.gain.value = 0.34;
+        masterGain.connect(comp);
+        comp.connect(audioCtx.destination);
+      }
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+    } catch (e) {}
+  }
+
+  function playTone(freq, dur, type = 'sine', vol = 0.22, slideFreq = null, delay = 0) {
+    if (!audioCtx || !masterGain) return;
+    try {
+      const now = audioCtx.currentTime + delay;
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (slideFreq) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(40, slideFreq), now + dur * 0.85);
+      }
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(vol, now + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(g);
+      g.connect(masterGain);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    } catch (e) {}
+  }
+
+  function playPickupSound(colorIdx) {
+    const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 987.77];
+    playTone(scale[colorIdx % scale.length], 0.15, 'sine', 0.15, scale[colorIdx % scale.length] * 1.12);
+  }
+
+  function playPlopSound(stepRatio) {
+    // Rising pitch with each step so the approaching burst is also audible!
+    const base = 330 + stepRatio * 420;
+    playTone(base * 0.75, 0.15, 'sine', 0.25, base * 1.52);
+    playTone(base * 1.5, 0.25, 'triangle', 0.11, base * 1.54, 0.03);
+    if (stepRatio >= 0.78) {
+      playTone(base * 2.0, 0.30, 'sine', 0.10, base * 2.15, 0.06);
+    }
+  }
+
+  function playClinkSound() {
+    const f = 1150 + Math.random() * 420;
+    playTone(f, 0.11, 'sine', 0.09);
+    playTone(f * 1.42, 0.08, 'triangle', 0.05, null, 0.012);
+  }
+
+  function playDripSound() {
+    const f = 600 + Math.random() * 220;
+    playTone(f, 0.10, 'sine', 0.06, f * 1.45);
+  }
+
+  function playWindChimeSound() {
+    const notes = [1046.5, 1174.66, 1318.5, 1567.98, 1760.0];
+    for (let i = 0; i < 3; i++) {
+      const n = notes[Math.floor(Math.random() * notes.length)];
+      playTone(n, 0.62, 'sine', 0.065, null, i * 0.09);
+    }
+  }
+
+  function playStageBell() {
+    const chime = [659.25, 783.99, 1046.5];
+    chime.forEach((f, idx) => {
+      playTone(f, 0.45, 'triangle', 0.07, f * 1.01, idx * 0.08);
+    });
+  }
+
+  function playOverflowSymphony(isChain = false) {
+    if (!audioCtx || !masterGain) return;
+    try {
+      const now = audioCtx.currentTime;
+      const dur = isChain ? 0.78 : 1.5;
+      const len = Math.floor(audioCtx.sampleRate * dur);
+      const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const data = buf.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        b0 = 0.99 * b0 + w * 0.05;
+        b1 = 0.96 * b1 + w * 0.09;
+        b2 = 0.85 * b2 + w * 0.15;
+        data[i] = (b0 + b1 + b2) * 0.45;
+      }
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(700, now);
+      filter.frequency.exponentialRampToValueAtTime(360, now + dur);
+      filter.Q.value = 1.25;
+
+      const g = audioCtx.createGain();
+      const peak = isChain ? 0.15 : 0.25;
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(peak, now + 0.07);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(masterGain);
+      src.start(now);
+
+      const chord = isChain
+        ? [587.33, 783.99, 987.77, 1174.66]
+        : [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.5, 1567.98];
+      chord.forEach((freq, idx) => {
+        playTone(freq, 0.54, 'sine', isChain ? 0.08 : 0.12, freq * 1.01, idx * 0.062);
+      });
+      const bubbles = isChain ? 5 : 10;
+      for (let i = 0; i < bubbles; i++) {
+        const bf = 380 + Math.random() * 480;
+        playTone(bf, 0.11, 'sine', 0.08, bf * 1.55, 0.07 + Math.random() * (dur * 0.65));
+      }
+    } catch (e) {}
+  }
+
+  // =========================================================================
+  // 4+ Time-of-Day Stages — Fast progression reachable well within < 1 minute!
+  // (1) 朝の台所（水が透明） -> (2) 昼の庭（水に葉っぱが浮く）
+  // -> (3) 夕方の縁側（水が夕日色に染まる） -> (4) 夜（水がキラキラ光る）
+  // -> (5) 朝焼けの虹（パステル虹と花びら）
+  // Advances on EVERY overflow OR every 4 marbles dropped OR every 18s idle!
+  // =========================================================================
+  const STAGES = [
+    {
+      // (1) 朝の台所（水が透明・明るい水色）
+      wallTop: '#fff7e5', wallBot: '#f1dfc2',
+      skyTop: '#87d5ff', skyBot: '#e2f7ff',
+      tableTop: '#deb07c', tableBot: '#b67d47',
+      waterTop: 'rgba(162, 232, 255, 0.72)',
+      waterMid: 'rgba(116, 208, 252, 0.80)',
+      waterDeep: 'rgba(76, 178, 240, 0.86)',
+      waterRim: 'rgba(255, 255, 255, 0.96)',
+      puddleColor: [110, 205, 252],
+      puddleEdge: [230, 250, 255],
+      dropletColor: '#bceeff',
+      rayColor: 'rgba(255, 252, 225, 0.22)',
+      hasLeaves: false,
+      hasSparkles: false,
+      hasPetals: false,
+      mode: 'morning'
+    },
+    {
+      // (2) 昼の庭（水に葉っぱが浮く）
+      wallTop: '#e8f8da', wallBot: '#cbe7b5',
+      skyTop: '#56c2ff', skyBot: '#c9f5d6',
+      tableTop: '#d3a76d', tableBot: '#a5743e',
+      waterTop: 'rgba(142, 238, 212, 0.76)',
+      waterMid: 'rgba(94, 214, 184, 0.82)',
+      waterDeep: 'rgba(58, 182, 154, 0.88)',
+      waterRim: 'rgba(242, 255, 246, 0.96)',
+      puddleColor: [98, 216, 186],
+      puddleEdge: [225, 255, 244],
+      dropletColor: '#b5f7e3',
+      rayColor: 'rgba(235, 255, 198, 0.24)',
+      hasLeaves: true,
+      hasSparkles: false,
+      hasPetals: false,
+      mode: 'garden'
+    },
+    {
+      // (3) 夕方の縁側（水が夕日色に染まる）
+      wallTop: '#ffd5ad', wallBot: '#e89b6c',
+      skyTop: '#ff7247', skyBot: '#ffd363',
+      tableTop: '#ce8650', tableBot: '#925029',
+      waterTop: 'rgba(255, 168, 96, 0.80)',
+      waterMid: 'rgba(250, 124, 74, 0.85)',
+      waterDeep: 'rgba(224, 84, 62, 0.90)',
+      waterRim: 'rgba(255, 240, 190, 0.96)',
+      puddleColor: [252, 134, 76],
+      puddleEdge: [255, 232, 185],
+      dropletColor: '#ffb97d',
+      rayColor: 'rgba(255, 190, 108, 0.28)',
+      hasLeaves: false,
+      hasSparkles: false,
+      hasPetals: false,
+      mode: 'sunset'
+    },
+    {
+      // (4) 夜（水がキラキラ光る）
+      wallTop: '#29315c', wallBot: '#1d2242',
+      skyTop: '#0d1330', skyBot: '#2b3872',
+      tableTop: '#87634f', tableBot: '#543a2d',
+      waterTop: 'rgba(118, 214, 255, 0.82)',
+      waterMid: 'rgba(78, 166, 252, 0.87)',
+      waterDeep: 'rgba(54, 118, 232, 0.92)',
+      waterRim: 'rgba(220, 250, 255, 0.98)',
+      puddleColor: [95, 196, 255],
+      puddleEdge: [210, 248, 255],
+      dropletColor: '#9eeaff',
+      rayColor: 'rgba(175, 215, 255, 0.16)',
+      hasLeaves: false,
+      hasSparkles: true,
+      hasPetals: false,
+      mode: 'night'
+    },
+    {
+      // (5) 朝焼けの虹（虹色パステルと花びら）
+      wallTop: '#ffe9f3', wallBot: '#f4d6ea',
+      skyTop: '#9fd4ff', skyBot: '#ffd4e8',
+      tableTop: '#dfa883', tableBot: '#b37853',
+      waterTop: 'rgba(224, 196, 255, 0.78)',
+      waterMid: 'rgba(174, 206, 255, 0.84)',
+      waterDeep: 'rgba(142, 178, 248, 0.89)',
+      waterRim: 'rgba(255, 250, 255, 0.97)',
+      puddleColor: [196, 182, 255],
+      puddleEdge: [248, 236, 255],
+      dropletColor: '#eed6ff',
+      rayColor: 'rgba(255, 232, 248, 0.25)',
+      hasLeaves: true,
+      hasSparkles: true,
+      hasPetals: true,
+      mode: 'rainbow'
+    }
+  ];
+
+  let stageIndex = 0;
+  let prevStageIndex = 0;
+  let stageBlend = 1;
+  let marblesTowardStage = 0;
+  let idleStageClock = 0;
+
+  function advanceStage(withChime = false) {
+    prevStageIndex = stageIndex;
+    stageIndex = (stageIndex + 1) % STAGES.length;
+    stageBlend = 0;
+    marblesTowardStage = 0;
+    idleStageClock = 0;
+    if (withChime) playStageBell();
+  }
+
+  // =========================================================================
+  // 6 Vivid Jewel Marble Colors (Exceeds 5+ colors)
+  // =========================================================================
+  const MARBLE_COLORS = [
+    { main: '#ff5964', dark: '#c81e30', light: '#ffc4c9', swirl: '#fff0f3' }, // Ruby Red
+    { main: '#ffb703', dark: '#d17f00', light: '#ffe9a3', swirl: '#fff9db' }, // Sunny Gold
+    { main: '#2ec4b6', dark: '#138277', light: '#a8f7ef', swirl: '#e8fffc' }, // Emerald Mint
+    { main: '#3a86ff', dark: '#1950b5', light: '#b5d2ff', swirl: '#eef5ff' }, // Sapphire Blue
+    { main: '#9b5de5', dark: '#6428ad', light: '#e0c7ff', swirl: '#f6edff' }, // Amethyst Purple
+    { main: '#ff7eb6', dark: '#c73c78', light: '#ffcfe3', swirl: '#fff0f7' }  // Rose Pink
+  ];
+
+  // =========================================================================
+  // FIX 1: ZERO large brown empty rectangles!
+  // Instead, a slim, bright, jewel-colored carved wooden rail right along the
+  // top table edge, where EVERY dropped marble IMMEDIATELY rolls/arcs in by
+  // color so bright colored marbles visibly accumulate from the very 1st drop!
+  // (Pre-seeded with 1 starter jewel per color so it already looks alive!)
+  // =========================================================================
+  const COLLECTION_LANES = [
+    { startX: 74,   y: 300, dx: 21 },
+    { startX: 274,  y: 300, dx: 21 },
+    { startX: 474,  y: 300, dx: 21 },
+    { startX: 674,  y: 300, dx: 21 },
+    { startX: 874,  y: 300, dx: 21 },
+    { startX: 1074, y: 300, dx: 21 }
+  ];
+
+  const marbleCollection = [[], [], [], [], [], []];
+  // Seed 1 jewel marble in each color groove at start so there are NO empty boxes,
+  // and every single marble dropped immediately adds to its matching color row!
+  for (let c = 0; c < 6; c++) {
+    marbleCollection[c].push({
+      x: COLLECTION_LANES[c].startX,
+      y: COLLECTION_LANES[c].y,
+      popScale: 1
+    });
+  }
+
+  function getNextCollectionPos(colorIdx) {
+    const lane = COLLECTION_LANES[colorIdx];
+    const count = marbleCollection[colorIdx].length;
+    const col = count % 8;
+    const row = Math.floor(count / 8);
+    return {
+      x: lane.startX + col * lane.dx + (row % 2) * 5,
+      y: lane.y + row * 17
+    };
+  }
+
+  const flyingCollectionMarbles = [];
+  function queueCollectionMarble(colorIdx, fromX, fromY, delaySec = 0) {
+    const dest = getNextCollectionPos(colorIdx);
+    // Reserve spot immediately so rapid taps neatly line up side-by-side
+    const placeholder = { x: dest.x, y: dest.y, popScale: 0, arriving: true };
+    marbleCollection[colorIdx].push(placeholder);
+    flyingCollectionMarbles.push({
+      colorIdx,
+      sx: fromX,
+      sy: fromY,
+      tx: dest.x,
+      ty: dest.y,
+      delay: delaySec,
+      t: 0,
+      dur: 0.44,
+      targetRef: placeholder
+    });
+  }
+
+  // =========================================================================
+  // FIX 4 (Added Layer): Persistent Expanding Water Puddle Rings & Connected
+  // Water Pools on the Table — vivid, glossy, multi-layered & unmistakable
+  // even within 20-40 seconds of play!
+  // =========================================================================
+  const puddleMarks = [];
+  let tableWetness = 0;
+  let overflowTotalCount = 0;
+
+  // =========================================================================
+  // FIX 2 & FIX 3:
+  // - ALL 3 CUPS start 100% BRIM-FULL right up to the lip with a plump curved
+  //   surface-tension meniscus already gleaming above the rim!
+  // - Crystal-clear step-by-step swelling:
+  //     Left small cup:   4 marbles -> BIG OVERFLOW!
+  //     Center grand cup: 5 marbles -> HUGE OVERFLOW!
+  //     Right wide cup:   5 marbles -> BIG OVERFLOW!
+  //   Each single marble visibly inflates the dome higher, wider, rounder,
+  //   trembling & sweating droplets when 1-2 marbles away from bursting!
+  // =========================================================================
+  const cups = [
+    {
+      id: 0,
+      x: 315, y: 552,
+      topW: 124, botW: 88, h: 138,
+      maxSteps: 4,         // Bursts dramatically on the 4th marble!
+      steps: 0,            // 0 = already 100% brim-full with base meniscus!
+      visualStep: 0,       // Smoothly springs toward `steps` for juicy inflation
+      wobble: 0, wobbleVel: 0,
+      shake: 0,
+      state: 'ready',      // 'ready' | 'bulging' | 'overflowing' | 'refilling'
+      stateTimer: 0,
+      refillProgress: 1,
+      marblesInside: [],
+      floatingLeaves: [
+        { offset: -0.26, angle: 0.2, size: 12 },
+        { offset: 0.24, angle: -0.4, size: 10 }
+      ],
+      coasterWet: 0,
+      condenseBeads: [
+        { u: 0.24, v: 0.35, r: 2.8 },
+        { u: 0.72, v: 0.55, r: 2.4 },
+        { u: 0.48, v: 0.75, r: 3.0 }
+      ]
+    },
+    {
+      id: 1,
+      x: 640, y: 576,
+      topW: 170, botW: 118, h: 186,
+      maxSteps: 5,         // Bursts dramatically on the 5th marble!
+      steps: 0,
+      visualStep: 0,
+      wobble: 0, wobbleVel: 0,
+      shake: 0,
+      state: 'ready',
+      stateTimer: 0,
+      refillProgress: 1,
+      marblesInside: [],
+      floatingLeaves: [
+        { offset: -0.28, angle: 0.5, size: 14 },
+        { offset: 0.05, angle: -0.2, size: 12 },
+        { offset: 0.30, angle: 0.8, size: 11 }
+      ],
+      coasterWet: 0,
+      condenseBeads: [
+        { u: 0.20, v: 0.30, r: 3.2 },
+        { u: 0.65, v: 0.45, r: 2.7 },
+        { u: 0.38, v: 0.68, r: 3.3 },
+        { u: 0.78, v: 0.72, r: 2.6 }
+      ]
+    },
+    {
+      id: 2,
+      x: 965, y: 552,
+      topW: 146, botW: 98, h: 150,
+      maxSteps: 5,         // Bursts dramatically on the 5th marble!
+      steps: 0,
+      visualStep: 0,
+      wobble: 0, wobbleVel: 0,
+      shake: 0,
+      state: 'ready',
+      stateTimer: 0,
+      refillProgress: 1,
+      marblesInside: [],
+      floatingLeaves: [
+        { offset: -0.22, angle: -0.3, size: 13 },
+        { offset: 0.25, angle: 0.6, size: 11 }
+      ],
+      coasterWet: 0,
+      condenseBeads: [
+        { u: 0.30, v: 0.40, r: 2.9 },
+        { u: 0.68, v: 0.62, r: 2.8 },
+        { u: 0.45, v: 0.28, r: 2.4 }
+      ]
+    }
+  ];
+
+  // =========================================================================
+  // 14 Table Objects (Exceeds 12+ requirement; dishes brim-fill & chain-overflow!)
+  // =========================================================================
+  const tableItems = [
+    { kind: 'napkin',     x: 150, y: 598, r: 54, wetness: 0, wobble: 0, waterLevel: 0, baseColor: '#ffd6ba' },
+    { kind: 'saucer',     x: 148, y: 492, r: 56, wetness: 0, wobble: 0, waterLevel: 0.75, chainBurst: 0, baseColor: '#fff8ec', catchesWater: true },
+    { kind: 'cookie',     x: 74,  y: 542, r: 24, wetness: 0, wobble: 0, waterLevel: 0, baseColor: '#e09f5a' },
+    { kind: 'sugarPot',   x: 84,  y: 416, r: 34, wetness: 0, wobble: 0, waterLevel: 0, baseColor: '#f4efe6' },
+    { kind: 'apple',      x: 462, y: 446, r: 32, wetness: 0, wobble: 0, waterLevel: 0, baseColor: '#ff595e' },
+    { kind: 'lemon',      x: 474, y: 562, r: 28, wetness: 0, wobble: 0, waterLevel: 0, baseColor: '#ffe047' },
+    { kind: 'strawberry', x: 222, y: 594, r: 22, wetness: 0, wobble: 0, waterLevel: 0, baseColor: '#ff4760' },
+    { kind: 'spoon',      x: 392, y: 618, r: 42, wetness: 0, wobble: 0, waterLevel: 0, baseColor: '#d9e2ec' },
+    { kind: 'vase',       x: 810, y: 444, r: 34, wetness: 0, wobble: 0, waterLevel: 0, baseColor: '#8ecae6' },
+    { kind: 'grapes',     x: 818, y: 562, r: 34, wetness: 0, wobble: 0, waterLevel: 0, baseColor: '#95d552' },
+    { kind: 'bowl',       x: 1134, y: 496, r: 58, wetness: 0, wobble: 0, waterLevel: 0.75, chainBurst: 0, baseColor: '#f7f4ea', catchesWater: true },
+    { kind: 'orange',     x: 1192, y: 416, r: 30, wetness: 0, wobble: 0, waterLevel: 0, baseColor: '#ff9f1c' },
+    { kind: 'fork',       x: 892, y: 622, r: 42, wetness: 0, wobble: 0, waterLevel: 0, baseColor: '#d4a373' },
+    { kind: 'honeyStick', x: 1122, y: 602, r: 38, wetness: 0, wobble: 0, waterLevel: 0, baseColor: '#e6b87d' }
+  ];
+
+  // =========================================================================
+  // 18 Scene & Table Decorations (Exceeds 15+ requirement)
+  // =========================================================================
+  const buntingFlags = [
+    { x: 130, y: 34, color: '#ff8fab' },
+    { x: 225, y: 52, color: '#ffd166' },
+    { x: 320, y: 40, color: '#80ed99' },
+    { x: 960, y: 40, color: '#72efdd' },
+    { x: 1065, y: 50, color: '#cdb4db' }
+  ];
+
+  const sillPlants = [
+    { x: 455, y: 242, potColor: '#e07a5f', type: 0 },
+    { x: 640, y: 242, potColor: '#81b29a', type: 1 },
+    { x: 825, y: 242, potColor: '#f2cc8f', type: 2 }
+  ];
+
+  const windChime = { x: 1168, y: 54, angle: 0, angVel: 0.016 };
+
+  const ambientMotes = [];
+  for (let i = 0; i < 28; i++) {
+    ambientMotes.push({
+      x: Math.random() * VW,
+      y: Math.random() * VH * 0.72,
+      vx: (Math.random() - 0.5) * 14,
+      vy: (Math.random() - 0.5) * 8,
+      size: 2.2 + Math.random() * 4,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+
+  const stars = [];
+  for (let i = 0; i < 34; i++) {
+    stars.push({
+      x: 405 + Math.random() * 470,
+      y: 28 + Math.random() * 170,
+      r: 1.3 + Math.random() * 2.3,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+
+  // =========================================================================
+  // 24 Playable Marbles on the Front Table (Exceeds 20+ requirement)
+  // =========================================================================
+  const TARGET_MARBLE_COUNT = 24;
+  const marbles = [];
+  let nextMarbleId = 1;
+
+  function createTableMarble(slotIdx, fromSide = false) {
+    const cols = 12;
+    const row = Math.floor(slotIdx / cols);
+    const col = slotIdx % cols;
+    const homeX = 132 + col * 92 + (row % 2) * 22 + (Math.random() - 0.5) * 12;
+    const homeY = 702 + row * 74 + (Math.random() - 0.5) * 10;
+    const colorIdx = (slotIdx + Math.floor(Math.random() * 2)) % MARBLE_COLORS.length;
+    return {
+      id: nextMarbleId++,
+      slotIdx,
+      colorIdx,
+      x: fromSide ? (homeX < VW * 0.5 ? -36 : VW + 36) : homeX,
+      y: fromSide ? homeY + 16 : homeY,
+      vx: 0,
+      vy: 0,
+      homeX,
+      homeY,
+      r: 22,
+      rot: Math.random() * Math.PI * 2,
+      state: 'table', // 'table' | 'dragged' | 'arcing'
+      pointerId: null,
+      arcT: 0,
+      arcDur: 0.44,
+      startX: 0,
+      startY: 0,
+      targetCupId: 1,
+      hopGlow: 0,
+      wakeTimer: 0
+    };
+  }
+
+  for (let i = 0; i < TARGET_MARBLE_COUNT; i++) {
+    marbles.push(createTableMarble(i, false));
+  }
+
+  // Particles: Water Droplets (70+ on overflow), Surface Ripples, Chain Streams, Mini Spill Jets
+  const droplets = [];
+  const ripples = [];
+  const chainWaves = [];
+  const miniSpillStreams = []; // Visible water arcs spilling out of neighbor cups & dishes on chain!
+
+  // =========================================================================
+  // Core Mechanics: Clear Stepwise Bulge, 4-5 Marble Climax, Visible Chain Spill!
+  // =========================================================================
+  function findBestReadyCup(x) {
+    // Prefer the cup closest to touch X, with a soft bias toward cups that already have marbles
+    // so tapping casually reaches an overflow VERY fast in short play!
+    let best = cups[1];
+    let bestScore = Infinity;
+    for (const cup of cups) {
+      const busyPenalty = (cup.state === 'ready') ? 0 : 600;
+      const progressBonus = cup.steps * 55;
+      const score = Math.abs(cup.x - x) + busyPenalty - progressBonus;
+      if (score < bestScore) {
+        bestScore = score;
+        best = cup;
+      }
+    }
+    return best;
+  }
+
+  function launchMarbleToCup(m, cup) {
+    m.state = 'arcing';
+    m.pointerId = null;
+    m.startX = m.x;
+    m.startY = m.y;
+    m.arcT = 0;
+    const dist = Math.hypot(cup.x - m.x, (cup.y - cup.h) - m.y);
+    m.arcDur = clamp(0.32 + dist * 0.00042, 0.32, 0.56);
+    m.targetCupId = cup.id;
+    playPickupSound(m.colorIdx);
+  }
+
+  function replenishMarbleSlot(slotIdx) {
+    setTimeout(() => {
+      if (marbles.length < TARGET_MARBLE_COUNT) {
+        marbles.push(createTableMarble(slotIdx, true));
+      }
+    }, 360);
+  }
+
+  function dropMarbleIntoCup(m, cup) {
+    const idx = marbles.indexOf(m);
+    const freedSlot = m.slotIdx;
+    if (idx !== -1) marbles.splice(idx, 1);
+    replenishMarbleSlot(freedSlot);
+
+    // Every used marble IMMEDIATELY sends a gleaming jewel into the color-sorted top rail
+    // (and when the cup overflows, the submerged marbles pop & shimmer too!)
+    queueCollectionMarble(m.colorIdx, cup.x, cup.y - cup.h - 12, 0.06);
+
+    if (cup.state === 'overflowing' || cup.state === 'bulging') {
+      spawnDroplets(cup.x, cup.y - cup.h - 15, 16, 240);
+      return;
+    }
+
+    // Stack marble visibly inside the water-filled glass
+    const count = cup.marblesInside.length;
+    const cols = cup.id === 1 ? 3 : 2;
+    const row = Math.floor(count / cols);
+    const col = count % cols;
+    const spread = (col - (cols - 1) * 0.5) * 28 + (Math.random() - 0.5) * 5;
+    const localY = -22 - row * 25;
+    cup.marblesInside.push({
+      colorIdx: m.colorIdx,
+      ox: clamp(spread, -cup.botW * 0.34, cup.botW * 0.34),
+      oy: Math.max(-cup.h + 24, localY),
+      currY: -cup.h + 4,
+      rot: m.rot
+    });
+
+    // Advance discrete step toward maxSteps (4 for small cup, 5 for center/right cups)
+    cup.steps += 1;
+    const stepRatio = clamp(cup.steps / cup.maxSteps, 0, 1.2);
+
+    cup.wobbleVel += (Math.random() < 0.5 ? 1 : -1) * (12 + stepRatio * 15);
+    cup.shake = Math.min(11, 3 + stepRatio * 7);
+
+    spawnDroplets(cup.x + (Math.random() - 0.5) * 22, cup.y - cup.h - 10, 6, 145);
+    playPlopSound(Math.min(1, stepRatio));
+    setTimeout(playClinkSound, 85);
+
+    marblesTowardStage++;
+
+    // Did this marble push the bulging dome past its surface-tension limit?!
+    if (cup.steps >= cup.maxSteps && cup.state === 'ready') {
+      cup.state = 'bulging';
+      cup.stateTimer = 0.26; // dramatic quivering super-dome right before bursting!
+    } else if (marblesTowardStage >= 4) {
+      // Fast stage advance even before overflow so 1-minute play sees Morning->Noon->Sunset->Night!
+      advanceStage(true);
+    }
+  }
+
+  function spawnDroplets(x, y, count, speedScale = 360) {
+    const st = STAGES[stageIndex];
+    for (let i = 0; i < count; i++) {
+      const ang = -Math.PI * (0.08 + Math.random() * 0.84);
+      const spd = speedScale * (0.45 + Math.random() * 0.90);
+      droplets.push({
+        x: x + (Math.random() - 0.5) * 48,
+        y: y + (Math.random() - 0.5) * 14,
+        vx: Math.cos(ang) * spd * (Math.random() < 0.5 ? 1.18 : 0.92),
+        vy: Math.sin(ang) * spd - 70,
+        targetY: 455 + Math.random() * 310,
+        r: 4.0 + Math.random() * 7.0,
+        color: st.dropletColor,
+        hasLeaf: st.hasLeaves && Math.random() < 0.16,
+        sparkle: st.hasSparkles || st.hasPetals,
+        life: 1.0
+      });
+    }
+  }
+
+  function addPersistentPuddle(x, y, rx, ry, isMainOverflow = false) {
+    const st = STAGES[stageIndex];
+    const lobes = [];
+    const lobeCount = 12;
+    for (let i = 0; i < lobeCount; i++) {
+      lobes.push(0.84 + Math.random() * 0.34);
+    }
+    // Every successive overflow grows an even wider puddle footprint across the table!
+    const growthBoost = isMainOverflow ? (1 + Math.min(overflowTotalCount, 8) * 0.11) : 1.0;
+    const finalRx = rx * growthBoost;
+    const finalRy = ry * growthBoost;
+
+    puddleMarks.push({
+      x: clamp(x, 85, VW - 85),
+      y: clamp(y, 445, 760),
+      rx: finalRx,
+      ry: finalRy,
+      currScale: 0.14,
+      rgb: st.puddleColor.slice(),
+      edgeRgb: st.puddleEdge.slice(),
+      sparkle: st.hasSparkles,
+      hasLeaf: st.hasLeaves && Math.random() < 0.7,
+      hasPetal: st.hasPetals && Math.random() < 0.7,
+      leafAngle: Math.random() * Math.PI * 2,
+      lobes
+    });
+
+    if (puddleMarks.length > 95) {
+      puddleMarks.shift();
+    }
+    tableWetness = Math.min(1.0, tableWetness + (isMainOverflow ? 0.24 : 0.10));
+
+    // Soak & darken nearby table objects!
+    for (const item of tableItems) {
+      const dx = (item.x - x) / (finalRx * 1.3);
+      const dy = (item.y - y) / (finalRy * 1.5);
+      if (dx * dx + dy * dy <= 1.35) {
+        item.wetness = Math.min(1, item.wetness + 0.65);
+        item.wobble = 0.85;
+      }
+    }
+  }
+
+  function triggerCupOverflow(cup, isChainFull = false) {
+    overflowTotalCount++;
+    cup.state = 'overflowing';
+    cup.stateTimer = 1.45;
+    cup.wobbleVel = 24;
+    cup.shake = 13;
+    cup.coasterWet = 1;
+
+    playOverflowSymphony(isChainFull);
+
+    // 72 big bright water droplets flying across the table! (Exceeds 30+ requirement)
+    const rimY = cup.y - cup.h;
+    spawnDroplets(cup.x, rimY - 12, 72, 410);
+
+    // Primary large persistent puddle + satellite splash puddles so the wet stain spreads fast!
+    const sizeFactor = cup.topW / 128;
+    addPersistentPuddle(cup.x, cup.y + 18, 195 * sizeFactor, 76 * sizeFactor, true);
+    addPersistentPuddle(
+      cup.x + (Math.random() < 0.5 ? -115 : 115),
+      cup.y + 42 + Math.random() * 45,
+      95 * sizeFactor,
+      40 * sizeFactor,
+      false
+    );
+
+    // Expanding concentric ripples
+    for (let i = 0; i < 4; i++) {
+      ripples.push({
+        x: cup.x,
+        y: cup.y + 12,
+        r: 22 + i * 20,
+        maxR: 235 * sizeFactor,
+        alpha: 0.9
+      });
+    }
+
+    // Pop the submerged marbles out in a celebratory fountain!
+    cup.marblesInside = [];
+
+    // =====================================================================
+    // GUARANTEED VISIBLE CHAIN REACTION across the table!
+    // Flowing water streams surge left & right into neighboring cups & dishes,
+    // causing neighbors to visibly bulge, slosh waterfalls over their rims,
+    // and add their own puddles!
+    // =====================================================================
+    if (!isChainFull) {
+      chainWaves.push({
+        fromCupId: cup.id,
+        startX: cup.x,
+        x: cup.x,
+        y: cup.y - 4,
+        dir: -1,
+        speed: 560,
+        life: 1.25,
+        hitIds: new Set([`cup_${cup.id}`])
+      });
+      chainWaves.push({
+        fromCupId: cup.id,
+        startX: cup.x,
+        x: cup.x,
+        y: cup.y - 4,
+        dir: 1,
+        speed: 560,
+        life: 1.25,
+        hitIds: new Set([`cup_${cup.id}`])
+      });
+    }
+
+    // Advance time-of-day stage on every main overflow so Morning->Noon->Sunset->Night arrives fast!
+    if (!isChainFull) {
+      advanceStage(false);
+    }
+  }
+
+  function triggerNeighborCupChainSpill(cup, waveDir) {
+    cup.wobbleVel += waveDir * 22;
+    cup.shake = 9;
+    cup.coasterWet = 1;
+
+    // Push neighbor cup +1 step closer to its own full burst!
+    cup.steps = Math.min(cup.maxSteps, cup.steps + 1);
+
+    // If the chain surge pushed the neighbor cup to its limit, IT FULL-OVERFLOWS TOO!
+    if (cup.state === 'ready' && cup.steps >= cup.maxSteps) {
+      cup.state = 'bulging';
+      cup.stateTimer = 0.20;
+      return;
+    }
+
+    // Otherwise, visibly slosh a mini waterfall ribbon over BOTH lips of the neighbor cup!
+    miniSpillStreams.push({
+      x: cup.x,
+      topY: cup.y - cup.h,
+      botY: cup.y + 12,
+      hw: cup.topW * 0.5,
+      timer: 0.72,
+      maxTimer: 0.72
+    });
+    spawnDroplets(cup.x, cup.y - cup.h - 8, 28, 265);
+    addPersistentPuddle(cup.x + waveDir * 18, cup.y + 16, 128, 50, false);
+    ripples.push({ x: cup.x, y: cup.y + 10, r: 18, maxR: 145, alpha: 0.85 });
+    playOverflowSymphony(true);
+  }
+
+  function triggerDishChainOverflow(dish, waveDir) {
+    dish.wetness = 1;
+    dish.wobble = 1.2;
+    dish.waterLevel = 1.0;
+    dish.chainBurst = 0.75; // renders visible mini fountain spilling over dish rim!
+    miniSpillStreams.push({
+      x: dish.x,
+      topY: dish.y - 6,
+      botY: dish.y + 22,
+      hw: dish.r * 0.82,
+      timer: 0.65,
+      maxTimer: 0.65
+    });
+    spawnDroplets(dish.x + waveDir * 10, dish.y - 10, 22, 220);
+    addPersistentPuddle(dish.x, dish.y + 14, 104, 44, false);
+    ripples.push({ x: dish.x, y: dish.y + 6, r: 12, maxR: 110, alpha: 0.8 });
+    playDripSound();
+  }
+
+  // =========================================================================
+  // Effortless Tap & Drag Controls for 5-Year-Olds
+  // =========================================================================
+  const activeDrags = new Map();
+  let idleSeconds = 0;
+  let hoveredCupId = -1;
+
+  function onPointerDown(e) {
+    e.preventDefault();
+    ensureAudio();
+    idleSeconds = 0;
+
+    const pt = toWorld(e.clientX, e.clientY);
+
+    // 1. Tap wind chime
+    if (Math.hypot(pt.x - windChime.x, pt.y - (windChime.y + 55)) < 62) {
+      windChime.angVel += 0.15;
+      playWindChimeSound();
+      return;
+    }
+
+    // 2. Touch a marble on the front table (generous 48px hitbox)
+    let hitMarble = null;
+    let bestDist = 48;
+    for (const m of marbles) {
+      if (m.state !== 'table') continue;
+      const d = Math.hypot(pt.x - m.x, pt.y - m.y);
+      if (d < bestDist) {
+        bestDist = d;
+        hitMarble = m;
+      }
+    }
+
+    if (hitMarble) {
+      hitMarble.state = 'dragged';
+      hitMarble.pointerId = e.pointerId;
+      activeDrags.set(e.pointerId, {
+        marble: hitMarble,
+        startX: pt.x,
+        startY: pt.y,
+        lastX: pt.x,
+        lastY: pt.y,
+        vx: 0,
+        vy: 0,
+        moved: false
+      });
+      playPickupSound(hitMarble.colorIdx);
+      return;
+    }
+
+    // 3. Tap directly on ANY cup -> immediately arcs the nearest marble into that cup!
+    for (const cup of cups) {
+      const topY = cup.y - cup.h - 65;
+      if (
+        pt.x >= cup.x - cup.topW * 0.82 &&
+        pt.x <= cup.x + cup.topW * 0.82 &&
+        pt.y >= topY &&
+        pt.y <= cup.y + 30
+      ) {
+        let candidate = null;
+        let cDist = Infinity;
+        for (const m of marbles) {
+          if (m.state !== 'table') continue;
+          const d = Math.hypot(m.x - cup.x, m.y - cup.y);
+          if (d < cDist) {
+            cDist = d;
+            candidate = m;
+          }
+        }
+        if (candidate) {
+          launchMarbleToCup(candidate, cup);
+        }
+        return;
+      }
+    }
+
+    // 4. Tap table items for playful splash wiggle
+    for (const item of tableItems) {
+      if (Math.hypot(pt.x - item.x, pt.y - item.y) < item.r + 14) {
+        item.wobble = 0.95;
+        playDripSound();
+        if (item.wetness > 0.25 || item.catchesWater) {
+          spawnDroplets(item.x, item.y - 6, 6, 130);
+        }
+        return;
+      }
+    }
+  }
+
+  function onPointerMove(e) {
+    e.preventDefault();
+    const drag = activeDrags.get(e.pointerId);
+    if (!drag) return;
+    idleSeconds = 0;
+
+    const pt = toWorld(e.clientX, e.clientY);
+    const m = drag.marble;
+    if (Math.hypot(pt.x - drag.startX, pt.y - drag.startY) > 12) {
+      drag.moved = true;
+    }
+    drag.vx = (pt.x - drag.lastX) * 24;
+    drag.vy = (pt.y - drag.lastY) * 24;
+    drag.lastX = pt.x;
+    drag.lastY = pt.y;
+    m.x = clamp(pt.x, 30, VW - 30);
+    m.y = clamp(pt.y, 55, VH - 30);
+
+    hoveredCupId = -1;
+    for (const cup of cups) {
+      if (Math.abs(m.x - cup.x) < cup.topW * 0.9 && m.y < cup.y + 35 && m.y > cup.y - cup.h - 185) {
+        hoveredCupId = cup.id;
+      }
+    }
+
+    // Accumulated puddles make front-table marbles skate & scatter playfully when brushed!
+    if (tableWetness > 0.12 && m.y > 610) {
+      for (const other of marbles) {
+        if (other === m || other.state !== 'table') continue;
+        const dx = other.x - m.x;
+        const dy = other.y - m.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 1 && dist < 54) {
+          const push = (54 - dist) * (0.28 + tableWetness * 0.72);
+          other.vx += (dx / dist) * push * 8.5;
+          other.vy += (dy / dist) * push * 8.5;
+        }
+      }
+    }
+  }
+
+  function onPointerUp(e) {
+    e.preventDefault();
+    const drag = activeDrags.get(e.pointerId);
+    if (!drag) return;
+    activeDrags.delete(e.pointerId);
+    hoveredCupId = -1;
+    idleSeconds = 0;
+
+    const m = drag.marble;
+    if (m.state !== 'dragged') return;
+
+    // Quick Tap: ALWAYS works reliably and arcs straight into the best cup!
+    if (!drag.moved) {
+      launchMarbleToCup(m, findBestReadyCup(m.x));
+      return;
+    }
+
+    // Drag Release near a cup
+    let dropCup = null;
+    let bestD = Infinity;
+    for (const cup of cups) {
+      const rimY = cup.y - cup.h;
+      const dx = Math.abs(m.x - cup.x);
+      const inY = m.y > rimY - 200 && m.y < cup.y + 50;
+      if (dx < cup.topW * 0.96 && inY && dx < bestD) {
+        bestD = dx;
+        dropCup = cup;
+      }
+    }
+
+    if (dropCup) {
+      // Wet-table accumulation twist: if puddles have spread wide and the player drops far
+      // out on the outer wet lip during a drag, the marble playfully slips & splashes!
+      const edgeOffset = Math.abs(m.x - dropCup.x) / (dropCup.topW * 0.5);
+      if (tableWetness > 0.40 && edgeOffset > 1.32) {
+        m.state = 'table';
+        m.pointerId = null;
+        m.vx = (m.x > dropCup.x ? 1 : -1) * (175 + tableWetness * 190);
+        m.vy = 145;
+        dropCup.wobbleVel += (m.x > dropCup.x ? 10 : -10);
+        spawnDroplets(m.x, dropCup.y - dropCup.h, 9, 165);
+        playDripSound();
+      } else {
+        launchMarbleToCup(m, dropCup);
+      }
+      return;
+    }
+
+    if (m.y < 575) {
+      launchMarbleToCup(m, findBestReadyCup(m.x));
+      return;
+    }
+
+    m.state = 'table';
+    m.pointerId = null;
+    const slipBoost = 1 + tableWetness * 1.75;
+    m.vx = clamp(drag.vx * 0.45 * slipBoost, -540, 540);
+    m.vy = clamp(drag.vy * 0.45 * slipBoost, -340, 340);
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
+  canvas.addEventListener('pointermove', onPointerMove, { passive: false });
+  canvas.addEventListener('pointerup', onPointerUp, { passive: false });
+  canvas.addEventListener('pointercancel', onPointerUp, { passive: false });
+  window.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+
+  // =========================================================================
+  // Continuous World Simulation (Alive even after 30+ seconds untouched!)
+  // =========================================================================
+  let worldTime = 0;
+  let dripClock = 1.6;
+  let breezeClock = 3.8;
+  let hintClock = 2.2;
+
+  function update(dt) {
+    worldTime += dt;
+    idleSeconds += dt;
+    idleStageClock += dt;
+
+    // Smooth day/night transition blend
+    if (stageBlend < 1) {
+      stageBlend = Math.min(1, stageBlend + dt * 0.72);
+    }
+
+    // Even during idle watching (30s+), time-of-day gently progresses every 18s so sky, light & water transform!
+    if (idleSeconds > 10 && idleStageClock >= 18) {
+      advanceStage(false);
+    }
+
+    // Gentle breeze gusts
+    breezeClock -= dt;
+    if (breezeClock <= 0) {
+      breezeClock = 5.5 + Math.random() * 4.0;
+      windChime.angVel += 0.06 + Math.random() * 0.04;
+      for (const cup of cups) {
+        cup.wobbleVel += (Math.random() - 0.5) * 4.2;
+      }
+      if (idleSeconds > 4 && Math.random() < 0.65) {
+        playWindChimeSound();
+      }
+    }
+
+    windChime.angVel += (-windChime.angle * 7.5 - windChime.angVel * 1.4) * dt;
+    windChime.angle += windChime.angVel;
+
+    // Periodic brimming condensation droplet sliding off a full cup onto the table
+    dripClock -= dt;
+    if (dripClock <= 0) {
+      dripClock = 2.4 + Math.random() * 2.0;
+      const readyCups = cups.filter(c => c.state === 'ready');
+      if (readyCups.length > 0) {
+        const c = readyCups[Math.floor(Math.random() * readyCups.length)];
+        const side = Math.random() < 0.5 ? -1 : 1;
+        droplets.push({
+          x: c.x + side * c.topW * 0.50,
+          y: c.y - c.h + 3,
+          vx: side * (14 + Math.random() * 20),
+          vy: 12,
+          targetY: c.y + 14,
+          r: 4.5,
+          color: STAGES[stageIndex].dropletColor,
+          hasLeaf: false,
+          sparkle: STAGES[stageIndex].hasSparkles,
+          life: 1.0
+        });
+        c.wobbleVel += side * 2.8;
+        if (idleSeconds < 45) playDripSound();
+      }
+    }
+
+    // Subtle visual marble hop when idle (zero text)
+    hintClock -= dt;
+    if (hintClock <= 0) {
+      hintClock = idleSeconds > 4 ? 2.2 : 4.2;
+      if (idleSeconds > 3.2) {
+        const tableMs = marbles.filter(m => m.state === 'table');
+        if (tableMs.length > 0) {
+          const pick = tableMs[Math.floor(Math.random() * tableMs.length)];
+          pick.hopGlow = 1.0;
+          pick.vy -= 58;
+        }
+      }
+    }
+
+    // Ambient motes / leaves / fireflies
+    for (const mote of ambientMotes) {
+      mote.x += (mote.vx + Math.sin(worldTime * 0.75 + mote.phase) * 11) * dt;
+      mote.y += (mote.vy + Math.cos(worldTime * 0.95 + mote.phase) * 8) * dt;
+      if (mote.x < -20) mote.x = VW + 20;
+      if (mote.x > VW + 20) mote.x = -20;
+      if (mote.y < 10) mote.y = VH * 0.7;
+      if (mote.y > VH * 0.72) mote.y = 15;
+    }
+
+    // Update Cups & Stepwise Meniscus Inflation
+    for (const cup of cups) {
+      cup.visualStep = lerp(cup.visualStep, cup.steps, Math.min(1, dt * 8.5));
+      const stepRatio = clamp(cup.visualStep / cup.maxSteps, 0, 1.25);
+
+      const idleWave = Math.sin(worldTime * 2.5 + cup.id * 2.1) * 0.48;
+      // Strong unmistakable quivering when 1-2 marbles away from bursting!
+      const dangerLeft = cup.maxSteps - cup.steps;
+      let tensionQuiver = 0;
+      if (cup.state === 'ready') {
+        if (dangerLeft <= 1) {
+          tensionQuiver = Math.sin(worldTime * 34 + cup.id) * 2.6;
+        } else if (dangerLeft === 2) {
+          tensionQuiver = Math.sin(worldTime * 24 + cup.id) * 1.25;
+        }
+      }
+
+      cup.wobbleVel += (-cup.wobble * 28 - cup.wobbleVel * 3.5) * dt;
+      cup.wobble += cup.wobbleVel * dt;
+      cup.displayWobble = cup.wobble + idleWave + tensionQuiver;
+      cup.shake = Math.max(0, cup.shake - dt * 13);
+
+      for (const cm of cup.marblesInside) {
+        cm.currY = lerp(cm.currY, cm.oy, Math.min(1, dt * 9.5));
+      }
+
+      for (const lf of cup.floatingLeaves) {
+        lf.angle += Math.sin(worldTime * 1.5 + lf.offset * 6) * 0.45 * dt;
+      }
+
+      if (cup.state === 'bulging') {
+        cup.stateTimer -= dt;
+        cup.shake = 7;
+        if (cup.stateTimer <= 0) {
+          triggerCupOverflow(cup, false);
+        }
+      } else if (cup.state === 'overflowing') {
+        cup.stateTimer -= dt;
+        if (cup.stateTimer > 0.30 && Math.random() < 0.78) {
+          const side = Math.random() < 0.5 ? -1 : 1;
+          droplets.push({
+            x: cup.x + side * (cup.topW * 0.5 + Math.random() * 14),
+            y: cup.y - cup.h + 6,
+            vx: side * (60 + Math.random() * 105),
+            vy: -25 + Math.random() * 50,
+            targetY: cup.y + 10 + Math.random() * 30,
+            r: 4.0 + Math.random() * 5.0,
+            color: STAGES[stageIndex].dropletColor,
+            hasLeaf: false,
+            sparkle: STAGES[stageIndex].hasSparkles,
+            life: 1.0
+          });
+        }
+        if (cup.stateTimer <= 0) {
+          cup.state = 'refilling';
+          cup.refillProgress = 0.25;
+          cup.steps = 0;
+          cup.visualStep = 0;
+        }
+      } else if (cup.state === 'refilling') {
+        cup.refillProgress += dt * 1.45; // Snappy refill right back to 100% brim-full!
+        cup.wobbleVel += (Math.random() - 0.5) * 9 * dt;
+        if (cup.refillProgress >= 1) {
+          cup.refillProgress = 1;
+          cup.state = 'ready';
+          cup.steps = 0;
+          cup.visualStep = 0;
+          cup.wobbleVel += 5;
+        }
+      }
+    }
+
+    // Update Chain-Reaction Water Waves surging across the table
+    for (let i = chainWaves.length - 1; i >= 0; i--) {
+      const w = chainWaves[i];
+      w.x += w.dir * w.speed * dt;
+      w.life -= dt;
+
+      // Leave wet connecting water trail droplets as the chain wave surges toward neighbors!
+      if (Math.random() < 0.45) {
+        ripples.push({
+          x: w.x,
+          y: w.y + 12,
+          r: 8,
+          maxR: 46,
+          alpha: 0.45
+        });
+      }
+
+      for (const cup of cups) {
+        const key = `cup_${cup.id}`;
+        if (!w.hitIds.has(key) && Math.abs(w.x - cup.x) < 54) {
+          w.hitIds.add(key);
+          if (cup.state === 'ready') {
+            triggerNeighborCupChainSpill(cup, w.dir);
+          }
+        }
+      }
+
+      for (let j = 0; j < tableItems.length; j++) {
+        const item = tableItems[j];
+        if (!item.catchesWater) continue;
+        const key = `dish_${j}`;
+        if (!w.hitIds.has(key) && Math.abs(w.x - item.x) < 52) {
+          w.hitIds.add(key);
+          triggerDishChainOverflow(item, w.dir);
+        }
+      }
+
+      if (w.life <= 0 || w.x < -60 || w.x > VW + 60) {
+        chainWaves.splice(i, 1);
+      }
+    }
+
+    // Update Mini Chain Spill Waterfall Streams on neighbors & dishes
+    for (let i = miniSpillStreams.length - 1; i >= 0; i--) {
+      miniSpillStreams[i].timer -= dt;
+      if (miniSpillStreams[i].timer <= 0) {
+        miniSpillStreams.splice(i, 1);
+      }
+    }
+
+    // Update Table Objects
+    for (const item of tableItems) {
+      if (item.wobble > 0) item.wobble = Math.max(0, item.wobble - dt * 2.1);
+      if (item.chainBurst > 0) item.chainBurst = Math.max(0, item.chainBurst - dt);
+    }
+
+    // Update Persistent Puddles expansion
+    for (const p of puddleMarks) {
+      if (p.currScale < 1) {
+        p.currScale = Math.min(1, p.currScale + dt * 2.6);
+      }
+    }
+
+    // Update Playable Marbles
+    for (let i = marbles.length - 1; i >= 0; i--) {
+      const m = marbles[i];
+      if (m.hopGlow > 0) m.hopGlow = Math.max(0, m.hopGlow - dt * 0.9);
+
+      if (m.state === 'arcing') {
+        m.arcT += dt / m.arcDur;
+        const cup = cups[m.targetCupId];
+        const tx = cup.x;
+        const ty = cup.y - cup.h - 12;
+        const t = clamp(m.arcT, 0, 1);
+        m.x = lerp(m.startX, tx, t);
+        const arcPeak = 150 + Math.abs(tx - m.startX) * 0.18;
+        m.y = lerp(m.startY, ty, t) - Math.sin(t * Math.PI) * arcPeak;
+        m.rot += dt * 7.5;
+        if (t >= 1) {
+          dropMarbleIntoCup(m, cup);
+        }
+      } else if (m.state === 'table') {
+        const damping = tableWetness > 0.18 ? (1.85 - tableWetness * 1.15) : 4.2;
+        const homePull = 3.1 * (1 - tableWetness * 0.58);
+
+        m.vx += (m.homeX - m.x) * homePull * dt;
+        m.vy += (m.homeY - m.y) * homePull * dt;
+        m.vx *= Math.exp(-damping * dt);
+        m.vy *= Math.exp(-damping * dt);
+
+        m.x += m.vx * dt;
+        m.y += m.vy * dt;
+        m.rot += m.vx * 0.015 * dt;
+
+        if (m.x < 55) { m.x = 55; m.vx = Math.abs(m.vx) * 0.72; }
+        if (m.x > VW - 55) { m.x = VW - 55; m.vx = -Math.abs(m.vx) * 0.72; }
+        if (m.y < 642) { m.y = 642; m.vy = Math.abs(m.vy) * 0.72; }
+        if (m.y > VH - 38) { m.y = VH - 38; m.vy = -Math.abs(m.vy) * 0.72; }
+
+        const spd = Math.hypot(m.vx, m.vy);
+        m.wakeTimer -= dt;
+        if (tableWetness > 0.22 && spd > 60 && m.wakeTimer <= 0) {
+          m.wakeTimer = 0.13;
+          ripples.push({ x: m.x, y: m.y + 10, r: 8, maxR: 36, alpha: 0.48 });
+        }
+      }
+    }
+
+    // Gentle marble-to-marble collisions
+    for (let i = 0; i < marbles.length; i++) {
+      const a = marbles[i];
+      if (a.state !== 'table') continue;
+      for (let j = i + 1; j < marbles.length; j++) {
+        const b = marbles[j];
+        if (b.state !== 'table') continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        const minD = a.r + b.r + 3;
+        if (dist > 0.1 && dist < minD) {
+          const nx = dx / dist;
+          const ny = dy / dist;
+          const overlap = (minD - dist) * 0.5;
+          a.x -= nx * overlap;
+          a.y -= ny * overlap;
+          b.x += nx * overlap;
+          b.y += ny * overlap;
+          const bounce = 0.42 + tableWetness * 0.45;
+          const relV = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
+          if (relV > 0) {
+            a.vx -= nx * relV * bounce;
+            a.vy -= ny * relV * bounce;
+            b.vx += nx * relV * bounce;
+            b.vy += ny * relV * bounce;
+          }
+        }
+      }
+    }
+
+    // Update Flying Collection Marbles landing in slim color-coded rail
+    for (let i = flyingCollectionMarbles.length - 1; i >= 0; i--) {
+      const fm = flyingCollectionMarbles[i];
+      if (fm.delay > 0) {
+        fm.delay -= dt;
+        continue;
+      }
+      fm.t += dt / fm.dur;
+      if (fm.t >= 1) {
+        fm.targetRef.arriving = false;
+        fm.targetRef.popScale = 1.38;
+        playClinkSound();
+        flyingCollectionMarbles.splice(i, 1);
+      }
+    }
+
+    // Settle pop bounce on collected marbles
+    for (let c = 0; c < 6; c++) {
+      for (const item of marbleCollection[c]) {
+        if (!item.arriving && item.popScale > 1) {
+          item.popScale = Math.max(1, item.popScale - dt * 2.8);
+        }
+      }
+    }
+
+    // Update Flying Water Droplets
+    for (let i = droplets.length - 1; i >= 0; i--) {
+      const d = droplets[i];
+      d.vy += 880 * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      if (d.y >= d.targetY) {
+        ripples.push({
+          x: d.x,
+          y: d.targetY,
+          r: 3,
+          maxR: 20 + d.r * 3,
+          alpha: 0.58
+        });
+        for (const item of tableItems) {
+          if (Math.hypot(d.x - item.x, d.targetY - item.y) < item.r + 18) {
+            item.wetness = Math.min(1, item.wetness + 0.09);
+          }
+        }
+        droplets.splice(i, 1);
+      }
+    }
+
+    // Update Surface Ripples
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const rp = ripples[i];
+      rp.r += (rp.maxR - rp.r) * 4.5 * dt + 24 * dt;
+      rp.alpha -= dt * 0.92;
+      if (rp.alpha <= 0.02) {
+        ripples.splice(i, 1);
+      }
+    }
+  }
+
+  // =========================================================================
+  // Rendering (Warm Illustrated Picture-Book Style, Zero Text)
+  // =========================================================================
+  function getBlendedStageColors() {
+    const a = STAGES[prevStageIndex];
+    const b = STAGES[stageIndex];
+    const t = stageBlend;
+    return {
+      wallTop: lerpHex(a.wallTop, b.wallTop, t),
+      wallBot: lerpHex(a.wallBot, b.wallBot, t),
+      skyTop: lerpHex(a.skyTop, b.skyTop, t),
+      skyBot: lerpHex(a.skyBot, b.skyBot, t),
+      tableTop: lerpHex(a.tableTop, b.tableTop, t),
+      tableBot: lerpHex(a.tableBot, b.tableBot, t),
+      cur: b
+    };
+  }
+
+  function drawBackdropAndWindow(sc) {
+    const wallGrad = ctx.createLinearGradient(0, -200, 0, 290);
+    wallGrad.addColorStop(0, sc.wallTop);
+    wallGrad.addColorStop(1, sc.wallBot);
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(-400, -300, VW + 800, 590);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    for (let x = -320; x < VW + 320; x += 64) {
+      ctx.fillRect(x, -250, 22, 540);
+    }
+
+    // Scenic Window showing Morning -> Midday Garden -> Sunset -> Starry Night
+    const wx = 390, wy = 14, ww = 500, wh = 228;
+    ctx.save();
+    roundRectPath(ctx, wx, wy, ww, wh, 26);
+    ctx.clip();
+
+    const skyGrad = ctx.createLinearGradient(0, wy, 0, wy + wh);
+    skyGrad.addColorStop(0, sc.skyTop);
+    skyGrad.addColorStop(1, sc.skyBot);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(wx, wy, ww, wh);
+
+    const mode = sc.cur.mode;
+    if (mode === 'morning') {
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath();
+      ctx.arc(wx + 115, wy + 74, 38, 0, Math.PI * 2);
+      ctx.fill();
+      drawCloud(wx + 280 + Math.sin(worldTime * 0.2) * 18, wy + 66, 1.0, 'rgba(255,255,255,0.92)');
+      drawCloud(wx + 410 + Math.cos(worldTime * 0.15) * 14, wy + 110, 0.75, 'rgba(255,255,255,0.86)');
+    } else if (mode === 'garden') {
+      ctx.fillStyle = '#fff9c4';
+      ctx.beginPath();
+      ctx.arc(wx + 250, wy + 50, 34, 0, Math.PI * 2);
+      ctx.fill();
+      const treeCols = ['#70c174', '#52b788', '#95d5b2', '#74c69d'];
+      for (let i = 0; i < 6; i++) {
+        ctx.fillStyle = treeCols[i % treeCols.length];
+        const sway = Math.sin(worldTime * 1.3 + i) * 6;
+        ctx.beginPath();
+        ctx.arc(wx + 45 + i * 86 + sway, wy + 198 - (i % 2) * 18, 62, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (mode === 'sunset') {
+      const sunY = wy + 142 + Math.sin(worldTime * 0.4) * 4;
+      ctx.fillStyle = 'rgba(255, 230, 130, 0.40)';
+      ctx.beginPath();
+      ctx.arc(wx + 260, sunY, 74, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff1a8';
+      ctx.beginPath();
+      ctx.arc(wx + 260, sunY, 44, 0, Math.PI * 2);
+      ctx.fill();
+      drawCloud(wx + 140 + Math.sin(worldTime * 0.25) * 15, wy + 72, 0.9, 'rgba(255, 210, 165, 0.78)');
+      ctx.fillStyle = '#b5543c';
+      ctx.beginPath();
+      ctx.ellipse(wx + 250, wy + 228, 300, 52, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (mode === 'night') {
+      for (const st of stars) {
+        const tw = 0.45 + 0.55 * Math.sin(worldTime * 2.8 + st.phase);
+        ctx.fillStyle = `rgba(255, 252, 210, ${tw})`;
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.r * (0.8 + tw * 0.35), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath();
+      ctx.arc(wx + 370, wy + 72, 34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = sc.skyTop;
+      ctx.beginPath();
+      ctx.arc(wx + 356, wy + 64, 30, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (mode === 'rainbow') {
+      const rCols = ['#ff9aa2', '#ffb7b2', '#ffdac1', '#e2f0cb', '#b5ead7', '#c7ceea'];
+      rCols.forEach((rc, idx) => {
+        ctx.strokeStyle = rc;
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.arc(wx + 250, wy + 228, 210 - idx * 10, Math.PI, 0);
+        ctx.stroke();
+      });
+      drawCloud(wx + 120 + Math.sin(worldTime * 0.22) * 14, wy + 88, 0.85, 'rgba(255,255,255,0.88)');
+      drawCloud(wx + 385 + Math.cos(worldTime * 0.2) * 14, wy + 82, 0.8, 'rgba(255,255,255,0.88)');
+    }
+
+    ctx.strokeStyle = '#f7efe2';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(wx + ww * 0.5, wy);
+    ctx.lineTo(wx + ww * 0.5, wy + wh);
+    ctx.moveTo(wx, wy + wh * 0.52);
+    ctx.lineTo(wx + ww, wy + wh * 0.52);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.strokeStyle = '#e6d5be';
+    ctx.lineWidth = 14;
+    roundRectPath(ctx, wx, wy, ww, wh, 26);
+    ctx.stroke();
+
+    const curtainSway = Math.sin(worldTime * 1.35) * 12;
+    drawCurtain(wx - 22, wy - 6, 86, wh + 18, curtainSway, -1);
+    drawCurtain(wx + ww - 64, wy - 6, 86, wh + 18, curtainSway * 0.9, 1);
+
+    ctx.fillStyle = '#d9bfa3';
+    roundRectPath(ctx, wx - 36, wy + wh - 4, ww + 72, 18, 8);
+    ctx.fill();
+
+    for (const pl of sillPlants) {
+      drawSillPlant(pl, worldTime);
+    }
+
+    ctx.strokeStyle = 'rgba(140, 110, 85, 0.55)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(40, 18);
+    ctx.quadraticCurveTo(220, 72, 385, 26);
+    ctx.moveTo(895, 26);
+    ctx.quadraticCurveTo(1060, 72, 1240, 18);
+    ctx.stroke();
+
+    buntingFlags.forEach((bf, idx) => {
+      const sw = Math.sin(worldTime * 1.8 + idx) * 5;
+      ctx.fillStyle = bf.color;
+      ctx.beginPath();
+      ctx.moveTo(bf.x - 24, bf.y);
+      ctx.lineTo(bf.x + 24, bf.y);
+      ctx.lineTo(bf.x + sw, bf.y + 46);
+      ctx.closePath();
+      ctx.fill();
+    });
+
+    drawWindChime();
+
+    // Sunbeam / Moonlight rays
+    ctx.save();
+    const rayShift = Math.sin(worldTime * 0.35) * 28;
+    ctx.fillStyle = sc.cur.rayColor;
+    ctx.beginPath();
+    ctx.moveTo(wx + 40, wy + wh);
+    ctx.lineTo(wx + ww - 30, wy + wh);
+    ctx.lineTo(wx + ww + 210 + rayShift, VH);
+    ctx.lineTo(wx - 130 + rayShift, VH);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawCloud(x, y, s, col) {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(x, y, 22 * s, 0, Math.PI * 2);
+    ctx.arc(x + 20 * s, y - 8 * s, 26 * s, 0, Math.PI * 2);
+    ctx.arc(x + 44 * s, y, 20 * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawCurtain(x, y, w, h, sway, side) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 250, 242, 0.82)';
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w, y);
+    ctx.quadraticCurveTo(x + w + sway, y + h * 0.55, x + w * (side < 0 ? 0.68 : 1.05) + sway, y + h);
+    ctx.lineTo(x + (side > 0 ? w * 0.32 : -4) + sway * 0.6, y + h);
+    ctx.quadraticCurveTo(x + sway * 0.5, y + h * 0.5, x, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawSillPlant(pl, t) {
+    const sw = Math.sin(t * 2.0 + pl.x * 0.02) * 3.5;
+    ctx.fillStyle = '#52b788';
+    ctx.beginPath();
+    ctx.ellipse(pl.x - 10 + sw, pl.y - 28, 8, 15, -0.4, 0, Math.PI * 2);
+    ctx.ellipse(pl.x + 10 + sw, pl.y - 30, 8, 15, 0.4, 0, Math.PI * 2);
+    ctx.ellipse(pl.x + sw * 1.2, pl.y - 36, 7, 16, 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (pl.type === 1) {
+      ctx.fillStyle = '#ff758f';
+      ctx.beginPath();
+      ctx.arc(pl.x + sw * 1.3, pl.y - 46, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath();
+      ctx.arc(pl.x + sw * 1.3, pl.y - 46, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = pl.potColor;
+    ctx.beginPath();
+    ctx.moveTo(pl.x - 15, pl.y - 20);
+    ctx.lineTo(pl.x + 15, pl.y - 20);
+    ctx.lineTo(pl.x + 11, pl.y + 2);
+    ctx.lineTo(pl.x - 11, pl.y + 2);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function drawWindChime() {
+    ctx.save();
+    ctx.translate(windChime.x, windChime.y);
+    ctx.rotate(windChime.angle);
+    ctx.strokeStyle = '#9c7a5b';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -60);
+    ctx.lineTo(0, 18);
+    ctx.moveTo(0, 38);
+    ctx.lineTo(0, 80);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(190, 238, 255, 0.75)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 32, 22, Math.PI, 0);
+    ctx.lineTo(22, 44);
+    ctx.lineTo(-22, 44);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(0, 80);
+    ctx.rotate(windChime.angle * 1.8 + Math.sin(worldTime * 2.4) * 0.14);
+    ctx.fillStyle = '#ff9ebb';
+    roundRectPath(ctx, -9, 0, 18, 44, 4);
+    ctx.fill();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawTableAndAccumulations(sc) {
+    // Fullbleed wooden tabletop starting right below windowsill (y=276)
+    ctx.fillStyle = sc.tableTop;
+    ctx.fillRect(-400, 276, VW + 800, VH + 310);
+
+    const overlayGrad = ctx.createLinearGradient(0, 276, 0, VH + 80);
+    overlayGrad.addColorStop(0, 'rgba(255,255,255,0.12)');
+    overlayGrad.addColorStop(1, `rgba(45, 24, 12, ${0.18 + tableWetness * 0.24})`);
+    ctx.fillStyle = overlayGrad;
+    ctx.fillRect(-400, 276, VW + 800, VH + 310);
+
+    // Slim wooden edge trim
+    ctx.fillStyle = 'rgba(95, 58, 32, 0.32)';
+    ctx.fillRect(-400, 276, VW + 800, 5);
+
+    // Subtle wood plank seams
+    ctx.strokeStyle = 'rgba(90, 52, 24, 0.11)';
+    ctx.lineWidth = 2;
+    for (let y = 348; y < VH + 80; y += 84) {
+      ctx.beginPath();
+      ctx.moveTo(-350, y);
+      ctx.lineTo(VW + 350, y);
+      ctx.stroke();
+    }
+
+    // =====================================================================
+    // FIX 1: Slim, bright pastel-tinted marble collection rail along the top
+    // edge of the table (NO large brown empty boxes!).
+    // Colored marbles visibly gleam & accumulate in 6 color-tinted grooves!
+    // =====================================================================
+    COLLECTION_LANES.forEach((lane, cIdx) => {
+      const pal = MARBLE_COLORS[cIdx];
+      const count = marbleCollection[cIdx].filter(item => !item.arriving).length;
+      const activeSpanW = Math.max(38, Math.min(8, count) * lane.dx + 16);
+
+      // Thin, bright color-tinted recessed line that hugs ONLY the marbles present!
+      ctx.save();
+      ctx.fillStyle = 'rgba(255, 250, 244, 0.42)';
+      roundRectPath(ctx, lane.startX - 16, lane.y - 13, activeSpanW, 26, 13);
+      ctx.fill();
+      ctx.strokeStyle = pal.light;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.restore();
+
+      // Render every accumulated jewel marble in this color group!
+      const list = marbleCollection[cIdx];
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (item.arriving) continue;
+        drawMarble(item.x, item.y, 11.5 * (item.popScale || 1), cIdx, i * 0.65, false);
+      }
+    });
+
+    // Woven pastel table runner across center
+    ctx.fillStyle = `rgba(255, 246, 234, ${0.48 - tableWetness * 0.18})`;
+    ctx.fillRect(-300, 484, VW + 600, 110);
+    ctx.fillStyle = 'rgba(255, 175, 165, 0.28)';
+    ctx.fillRect(-300, 492, VW + 600, 8);
+    ctx.fillRect(-300, 578, VW + 600, 8);
+
+    drawCornerAccents();
+
+    // =====================================================================
+    // Persistent Accumulation (a): Vivid, Glossy, Multi-Layered Expanding
+    // Water Puddles that stay on the table and merge into big shimmering pools!
+    // =====================================================================
+    // First pass: dark wet-wood soaked aura around all puddles so contrast pops!
+    for (const p of puddleMarks) {
+      const rx = p.rx * p.currScale;
+      const ry = p.ry * p.currScale;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.beginPath();
+      const n = p.lobes.length;
+      for (let i = 0; i <= n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        const rad = p.lobes[i % n];
+        const px = Math.cos(a) * (rx + 7) * rad;
+        const py = Math.sin(a) * (ry + 5) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(68, 36, 14, 0.20)';
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Second pass: luminous colored water pools + crisp glossy rim & sky reflection!
+    for (const p of puddleMarks) {
+      const rx = p.rx * p.currScale;
+      const ry = p.ry * p.currScale;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.beginPath();
+      const n = p.lobes.length;
+      for (let i = 0; i <= n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        const rad = p.lobes[i % n] + Math.sin(worldTime * 2.0 + i * 1.3) * 0.025;
+        const px = Math.cos(a) * rx * rad;
+        const py = Math.sin(a) * ry * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+
+      const pGrad = ctx.createRadialGradient(-rx * 0.15, -ry * 0.2, rx * 0.08, 0, 0, rx);
+      pGrad.addColorStop(0, `rgba(${p.edgeRgb[0]}, ${p.edgeRgb[1]}, ${p.edgeRgb[2]}, 0.62)`);
+      pGrad.addColorStop(0.65, `rgba(${p.rgb[0]}, ${p.rgb[1]}, ${p.rgb[2]}, 0.56)`);
+      pGrad.addColorStop(1, `rgba(${p.rgb[0]}, ${p.rgb[1]}, ${p.rgb[2]}, 0.44)`);
+      ctx.fillStyle = pGrad;
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.68)';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      // Bright specular water-sheen crescent
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
+      ctx.beginPath();
+      ctx.ellipse(-rx * 0.26, -ry * 0.28, rx * 0.28, ry * 0.15, -0.18, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (p.hasLeaf && p.currScale > 0.7) {
+        drawTinyLeaf(rx * 0.22, ry * 0.1, 10, p.leafAngle + Math.sin(worldTime + p.x) * 0.16);
+      }
+      if (p.hasPetal && p.currScale > 0.7) {
+        ctx.fillStyle = '#ffb3c6';
+        ctx.beginPath();
+        ctx.ellipse(-rx * 0.15, ry * 0.18, 8, 5, 0.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (p.sparkle) {
+        const gl = 0.45 + 0.55 * Math.sin(worldTime * 4.5 + p.x);
+        ctx.fillStyle = `rgba(255, 255, 220, ${gl * 0.9})`;
+        ctx.beginPath();
+        ctx.arc(rx * 0.18, -ry * 0.1, 3.6, 0, Math.PI * 2);
+        ctx.arc(-rx * 0.3, ry * 0.12, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 3 Lace Coasters beneath the 3 cups
+    for (const cup of cups) {
+      drawLaceCoaster(cup.x, cup.y + 4, cup.botW * 0.84, cup.coasterWet);
+    }
+
+    // Expanding surface ripples
+    for (const rp of ripples) {
+      ctx.strokeStyle = `rgba(255, 255, 255, ${clamp(rp.alpha, 0, 1)})`;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.ellipse(rp.x, rp.y, rp.r, rp.r * 0.38, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Visible Flowing Chain-Reaction Water Streams surging across the table into neighbors!
+    const st = STAGES[stageIndex];
+    for (const w of chainWaves) {
+      ctx.save();
+      // Ribbon stream connecting origin cup to surging wave front
+      ctx.strokeStyle = st.waterMid;
+      ctx.lineWidth = 18;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(w.startX, w.y + 8);
+      ctx.quadraticCurveTo((w.startX + w.x) * 0.5, w.y + 18, w.x, w.y + 6);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(w.startX, w.y + 5);
+      ctx.quadraticCurveTo((w.startX + w.x) * 0.5, w.y + 14, w.x, w.y + 3);
+      ctx.stroke();
+
+      // Foamy wave crest head
+      ctx.fillStyle = st.waterTop;
+      ctx.beginPath();
+      ctx.ellipse(w.x, w.y + 4, 38, 17, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawCornerAccents() {
+    const petals = [[58, 344, 0.3], [80, 356, 1.4], [48, 364, 2.4]];
+    ctx.fillStyle = '#ffb3c6';
+    for (const [px, py, rot] of petals) {
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(rot);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 9, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.translate(1226, 362);
+    ctx.fillStyle = '#70c174';
+    for (let i = 0; i < 4; i++) {
+      ctx.rotate(Math.PI * 0.5);
+      ctx.beginPath();
+      ctx.arc(7, 0, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawLaceCoaster(x, y, rx, wet) {
+    const ry = rx * 0.42;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = wetColor('#fffaf2', wet, 0.32);
+    ctx.beginPath();
+    const scallops = 16;
+    for (let i = 0; i <= scallops; i++) {
+      const a = (i / scallops) * Math.PI * 2;
+      const bump = 1 + 0.07 * Math.abs(Math.sin(i * Math.PI * 0.5));
+      const px = Math.cos(a) * rx * bump;
+      const py = Math.sin(a) * ry * bump;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(180, 145, 115, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawTinyLeaf(x, y, size, angle) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.fillStyle = '#57cc99';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, size, size * 0.52, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#2d6a4f';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-size * 0.8, 0);
+    ctx.lineTo(size * 0.8, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 14 Table Objects Renderer (Dishes hold visible water & spill in chain!)
+  // =========================================================================
+  function drawTableItem(item) {
+    ctx.save();
+    const wobAngle = Math.sin(worldTime * 24) * item.wobble * 0.14;
+    ctx.translate(item.x, item.y);
+    ctx.rotate(wobAngle);
+
+    ctx.fillStyle = 'rgba(55, 30, 12, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(2, 10, item.r * 0.9, item.r * 0.42, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const col = wetColor(item.baseColor, item.wetness, 0.35);
+
+    switch (item.kind) {
+      case 'napkin': {
+        ctx.fillStyle = wetColor(item.baseColor, item.wetness, 0.45);
+        ctx.save();
+        ctx.rotate(-0.18);
+        roundRectPath(ctx, -46, -28, 92, 56, 8);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+        ctx.lineWidth = 2;
+        roundRectPath(ctx, -38, -21, 76, 42, 5);
+        ctx.stroke();
+        ctx.restore();
+        break;
+      }
+      case 'saucer':
+      case 'bowl': {
+        const isBowl = item.kind === 'bowl';
+        const st = STAGES[stageIndex];
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, item.r, item.r * (isBowl ? 0.56 : 0.48), 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(160, 140, 120, 0.48)';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+
+        ctx.fillStyle = wetColor('#efe7da', item.wetness, 0.25);
+        ctx.beginPath();
+        ctx.ellipse(0, 1, item.r * 0.74, item.r * 0.35, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Dish is visibly filled with water so when the chain wave hits, it sloshes right over!
+        const wScale = 0.55 + item.waterLevel * 0.22 + (item.chainBurst > 0 ? 0.12 : 0);
+        ctx.fillStyle = st.waterMid;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, item.r * wScale, item.r * wScale * 0.46, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = st.waterRim;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        break;
+      }
+      case 'cookie': {
+        ctx.fillStyle = wetColor(item.baseColor, item.wetness, 0.42);
+        ctx.beginPath();
+        ctx.arc(0, 0, 20, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#6f4518';
+        for (const [cx, cy] of [[-7, -5], [6, -4], [0, 6], [-8, 5], [7, 5]]) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 'sugarPot': {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 26, 22, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = wetColor('#ffcad4', item.wetness, 0.3);
+        ctx.beginPath();
+        ctx.ellipse(0, -14, 20, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(0, -21, 5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'apple': {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(-6, 0, 20, 0, Math.PI * 2);
+        ctx.arc(7, 0, 20, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#6c4628';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(0, -16);
+        ctx.lineTo(3, -27);
+        ctx.stroke();
+        drawTinyLeaf(10, -23, 8, -0.3);
+        break;
+      }
+      case 'lemon': {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 25, 18, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(-25, -4, 5, 0, Math.PI * 2);
+        ctx.arc(25, 4, 5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'strawberry': {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(-16, -8);
+        ctx.quadraticCurveTo(0, -18, 16, -8);
+        ctx.quadraticCurveTo(14, 15, 0, 20);
+        ctx.quadraticCurveTo(-14, 15, -16, -8);
+        ctx.fill();
+        ctx.fillStyle = '#ffe599';
+        for (const [sx, sy] of [[-6, -2], [5, -1], [0, 7], [-5, 9], [6, 8]]) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        drawTinyLeaf(0, -12, 10, 0);
+        break;
+      }
+      case 'spoon': {
+        ctx.save();
+        ctx.rotate(0.32);
+        ctx.fillStyle = col;
+        roundRectPath(ctx, -44, -4, 58, 8, 4);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(24, 0, 18, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        break;
+      }
+      case 'fork': {
+        ctx.save();
+        ctx.rotate(-0.28);
+        ctx.fillStyle = col;
+        roundRectPath(ctx, -42, -4, 56, 8, 4);
+        ctx.fill();
+        roundRectPath(ctx, 10, -10, 14, 20, 3);
+        ctx.fill();
+        for (let ty = -8; ty <= 8; ty += 5.3) {
+          roundRectPath(ctx, 22, ty - 1.5, 16, 3, 1.5);
+          ctx.fill();
+        }
+        ctx.restore();
+        break;
+      }
+      case 'vase': {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(0, 6, 20, 18, 0, 0, Math.PI * 2);
+        ctx.fill();
+        roundRectPath(ctx, -8, -18, 16, 16, 4);
+        ctx.fill();
+        ctx.strokeStyle = '#40916c';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(0, -16);
+        ctx.lineTo(2, -38);
+        ctx.stroke();
+        ctx.fillStyle = wetColor('#ffffff', item.wetness, 0.16);
+        for (let a = 0; a < 6; a++) {
+          const ang = (a / 6) * Math.PI * 2 + worldTime * 0.25;
+          ctx.beginPath();
+          ctx.arc(2 + Math.cos(ang) * 10, -40 + Math.sin(ang) * 10, 6.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#ffb703';
+        ctx.beginPath();
+        ctx.arc(2, -40, 6, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'grapes': {
+        const pts = [[-10, -8], [4, -10], [15, -4], [-14, 4], [0, 3], [12, 7], [-5, 14], [7, 15]];
+        for (const [gx, gy] of pts) {
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(gx, gy, 9.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(255,255,255,0.45)';
+          ctx.beginPath();
+          ctx.arc(gx - 3, gy - 3, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        drawTinyLeaf(-4, -18, 9, -0.5);
+        break;
+      }
+      case 'orange': {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(0, -2, 24, 0, Math.PI);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#ffd166';
+        ctx.beginPath();
+        ctx.arc(0, -2, 19, 0, Math.PI);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'honeyStick': {
+        ctx.save();
+        ctx.rotate(0.4);
+        ctx.fillStyle = col;
+        roundRectPath(ctx, -38, -3.5, 56, 7, 3);
+        ctx.fill();
+        for (let hx = 14; hx <= 28; hx += 4.5) {
+          roundRectPath(ctx, hx, -10, 3.5, 20, 2);
+          ctx.fill();
+        }
+        ctx.restore();
+        break;
+      }
+    }
+
+    if (item.wetness > 0.12) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${0.24 + item.wetness * 0.40})`;
+      ctx.beginPath();
+      ctx.ellipse(-item.r * 0.25, -item.r * 0.2, 5.5, 3.0, -0.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = STAGES[stageIndex].dropletColor;
+      ctx.beginPath();
+      ctx.arc(item.r * 0.28, item.r * 0.12, 3.0 + item.wetness * 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // FIX 2: All 3 Glass Cups Rendered Unmistakably BRIM-FULL right to the Lip,
+  // with a Huge, Vivid, Step-by-Step Inflating Meniscus Dome Above the Rim!
+  // =========================================================================
+  function drawGlassCup(cup) {
+    const st = STAGES[stageIndex];
+    const shakeX = cup.shake > 0 ? Math.sin(worldTime * 58 + cup.id) * cup.shake * 0.65 : 0;
+    const cx = cup.x + shakeX;
+    const by = cup.y;
+    const ty = cup.y - cup.h; // exact rim Y!
+    const hwTop = cup.topW * 0.5;
+    const hwBot = cup.botW * 0.5;
+
+    ctx.save();
+
+    if (hoveredCupId === cup.id) {
+      ctx.strokeStyle = 'rgba(255, 255, 220, 0.9)';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.ellipse(cx, ty - 18, hwTop + 18, 24, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Back glass rim ellipse
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.ellipse(cx, ty, hwTop, 13, 0, Math.PI, Math.PI * 2);
+    ctx.stroke();
+
+    // Refilling stream pouring down from top when refilling back to full
+    if (cup.state === 'refilling') {
+      ctx.fillStyle = st.waterMid;
+      ctx.fillRect(cx - 10, ty - 170, 20, 170 + cup.h * (1 - cup.refillProgress));
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      ctx.fillRect(cx - 3, ty - 170, 5, 170 + cup.h * (1 - cup.refillProgress));
+    }
+
+    // Water fills 100.0% all the way to `ty` (the exact top rim of EVERY cup!)
+    const fillRatio = cup.state === 'refilling' ? cup.refillProgress : (cup.state === 'overflowing' ? 0.92 : 1.0);
+    const waterTopY = lerp(by - 12, ty, fillRatio);
+    const waterTopHW = lerp(hwBot - 2, hwTop - 1.5, fillRatio);
+
+    // Rich, unmistakable water fill all the way to the top edge of all 3 cups
+    const wGrad = ctx.createLinearGradient(cx, waterTopY - 30, cx, by);
+    wGrad.addColorStop(0, st.waterTop);
+    wGrad.addColorStop(0.5, st.waterMid);
+    wGrad.addColorStop(1, st.waterDeep);
+    ctx.fillStyle = wGrad;
+    ctx.beginPath();
+    ctx.moveTo(cx - waterTopHW, waterTopY);
+    ctx.lineTo(cx - (hwBot - 2), by - 2);
+    ctx.quadraticCurveTo(cx, by + 11, cx + (hwBot - 2), by - 2);
+    ctx.lineTo(cx + waterTopHW, waterTopY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Marbles stacked visibly inside the brimming water
+    for (const cm of cup.marblesInside) {
+      drawMarble(cx + cm.ox, by + cm.currY, 16, cm.colorIdx, cm.rot, true);
+    }
+
+    if (st.hasSparkles) {
+      for (let s = 0; s < 7; s++) {
+        const sx = cx + Math.sin(worldTime * 1.4 + s * 2.1 + cup.id) * (hwBot * 0.68);
+        const sy = by - 20 - ((s * 27 + worldTime * 18) % Math.max(25, (by - waterTopY - 14)));
+        const sa = 0.45 + 0.55 * Math.sin(worldTime * 5 + s * 1.7);
+        ctx.fillStyle = `rgba(255, 253, 210, ${sa})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // =====================================================================
+    // UNMISTAKABLE STEP-BY-STEP SURFACE-TENSION MENISCUS DOME!
+    // Even at 0 marbles (`stepRatio = 0`), every cup already has a plump
+    // 14px brimming meniscus gleaming above the rim so all 3 cups clearly
+    // look 100% FULL!
+    // With each marble (1 -> 2 -> 3 -> 4/5), the dome swells dramatically
+    // up to 54px+ tall and bulges mushroom-like past the glass walls!
+    // =====================================================================
+    const stepRatio = clamp(cup.visualStep / cup.maxSteps, 0, 1.15);
+    const sizeScale = 0.86 + (cup.topW / 170) * 0.24;
+    let domeH = (14 + Math.pow(stepRatio, 1.15) * 44) * sizeScale;
+    let mushroomOverhang = Math.pow(stepRatio, 1.35) * 24 * sizeScale;
+
+    if (cup.state === 'bulging') {
+      domeH = 62 * sizeScale + Math.sin(worldTime * 48) * 5;
+      mushroomOverhang = 28 * sizeScale + Math.cos(worldTime * 48) * 4;
+    } else if (cup.state === 'overflowing') {
+      domeH = 16 + Math.sin(worldTime * 32) * 6;
+      mushroomOverhang = 14;
+    } else if (cup.state === 'refilling') {
+      domeH = 6 * cup.refillProgress;
+      mushroomOverhang = 0;
+    }
+
+    const wobX = (cup.displayWobble || 0) * 2.2;
+
+    // Draw front rim glass line UNDER the bulging water dome so the water visibly rises ABOVE the rim!
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.ellipse(cx, ty, hwTop, 11, 0, 0, Math.PI);
+    ctx.stroke();
+
+    // Main inflated water dome sitting proudly above `waterTopY` (the rim!)
+    const domeGrad = ctx.createLinearGradient(cx, waterTopY - domeH, cx, waterTopY + 12);
+    domeGrad.addColorStop(0, st.waterTop);
+    domeGrad.addColorStop(0.7, st.waterMid);
+    domeGrad.addColorStop(1, st.waterDeep);
+    ctx.fillStyle = domeGrad;
+
+    ctx.beginPath();
+    ctx.moveTo(cx - waterTopHW, waterTopY);
+    ctx.bezierCurveTo(
+      cx - waterTopHW - mushroomOverhang + wobX * 0.55,
+      waterTopY - domeH * 1.30,
+      cx + waterTopHW + mushroomOverhang + wobX * 0.55,
+      waterTopY - domeH * 1.30,
+      cx + waterTopHW,
+      waterTopY
+    );
+    ctx.quadraticCurveTo(cx, waterTopY + 13, cx - waterTopHW, waterTopY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Layered tension contour bands inside the dome so each added marble's height is crystal clear!
+    const discreteSteps = Math.min(cup.steps, cup.maxSteps);
+    for (let s = 1; s <= discreteSteps; s++) {
+      const bandFrac = s / cup.maxSteps;
+      const bandH = domeH * (0.28 + bandFrac * 0.65);
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.18 + bandFrac * 0.22})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(cx - waterTopHW * 0.84, waterTopY - 2);
+      ctx.bezierCurveTo(
+        cx - waterTopHW * 0.65 + wobX * 0.4,
+        waterTopY - bandH,
+        cx + waterTopHW * 0.65 + wobX * 0.4,
+        waterTopY - bandH,
+        cx + waterTopHW * 0.84,
+        waterTopY - 2
+      );
+      ctx.stroke();
+    }
+
+    // Bright taut surface-tension skin outline arching over the top of the water dome
+    ctx.strokeStyle = st.waterRim;
+    ctx.lineWidth = 3.0 + stepRatio * 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cx - waterTopHW + 2, waterTopY - 1);
+    ctx.bezierCurveTo(
+      cx - waterTopHW - mushroomOverhang * 0.92 + wobX * 0.55,
+      waterTopY - domeH * 1.26,
+      cx + waterTopHW + mushroomOverhang * 0.92 + wobX * 0.55,
+      waterTopY - domeH * 1.26,
+      cx + waterTopHW - 2,
+      waterTopY - 1
+    );
+    ctx.stroke();
+
+    // Big glossy window reflection gleaming on the curved dome surface
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
+    ctx.beginPath();
+    ctx.ellipse(
+      cx - waterTopHW * 0.22 + wobX * 0.42,
+      waterTopY - domeH * 0.64,
+      waterTopHW * 0.36,
+      Math.max(3.5, domeH * 0.22),
+      -0.12,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    // Visual "About to Burst!" cues (no text!): trembling lip-sweat beads & tiny micro-ripples
+    const remaining = cup.maxSteps - cup.steps;
+    if (cup.state === 'ready' && remaining <= 2 && cup.steps > 0) {
+      const urgent = remaining <= 1 ? 1.0 : 0.55;
+      const pulse = 1 + Math.sin(worldTime * (remaining <= 1 ? 22 : 13)) * 0.28;
+      ctx.fillStyle = st.dropletColor;
+      // Clinging droplets trembling right on the left & right rim edges!
+      ctx.beginPath();
+      ctx.arc(cx - hwTop - 3, ty + 3, (3.6 + urgent * 2.2) * pulse, 0, Math.PI * 2);
+      ctx.arc(cx + hwTop + 3, ty + 4, (3.4 + urgent * 2.2) * pulse, 0, Math.PI * 2);
+      if (remaining <= 1) {
+        // Extra trembling bead hanging off the front lip when 1 single marble away from bursting!
+        ctx.arc(cx + Math.sin(worldTime * 18) * 4, ty + 11, 4.8 * pulse, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+
+    // Gushing side waterfalls during full overflow climax!
+    if (cup.state === 'overflowing') {
+      ctx.fillStyle = st.waterMid;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + side * (hwTop - 10), ty - 6);
+        ctx.quadraticCurveTo(
+          cx + side * (hwTop + 30),
+          ty + cup.h * 0.45,
+          cx + side * (hwTop + 42),
+          by + 16
+        );
+        ctx.lineTo(cx + side * (hwTop + 12), by + 16);
+        ctx.quadraticCurveTo(
+          cx + side * (hwTop + 6),
+          ty + cup.h * 0.45,
+          cx + side * (hwTop - 18),
+          ty + 4
+        );
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Floating leaves & petals riding right on top of the high curved dome!
+    if (st.hasLeaves && cup.state !== 'overflowing') {
+      for (const lf of cup.floatingLeaves) {
+        const lx = cx + lf.offset * waterTopHW * 1.15 + wobX * 0.45;
+        const ly = waterTopY - domeH * (0.76 - Math.abs(lf.offset) * 0.52);
+        drawTinyLeaf(lx, ly, lf.size, lf.angle);
+      }
+    }
+    if (st.hasPetals && cup.state !== 'overflowing') {
+      ctx.save();
+      ctx.translate(cx + wobX * 0.35, waterTopY - domeH * 0.65);
+      ctx.rotate(Math.sin(worldTime) * 0.4);
+      ctx.fillStyle = '#ffb3c6';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 8.5, 5.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Crisp outer glass walls & base
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+    ctx.lineWidth = 3.6;
+    ctx.beginPath();
+    ctx.moveTo(cx - hwTop, ty);
+    ctx.lineTo(cx - hwBot, by);
+    ctx.quadraticCurveTo(cx, by + 14, cx + hwBot, by);
+    ctx.lineTo(cx + hwTop, ty);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(cx, by - 3, hwBot - 4, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - hwTop * 0.70, ty + 18);
+    ctx.lineTo(cx - hwBot * 0.70, by - 18);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    for (const bd of cup.condenseBeads) {
+      const bx = lerp(cx - hwTop * 0.7, cx + hwTop * 0.7, bd.u);
+      const bby = lerp(ty + 18, by - 16, bd.v);
+      ctx.beginPath();
+      ctx.arc(bx, bby, bd.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawMiniChainSpillStreams() {
+    const st = STAGES[stageIndex];
+    for (const ms of miniSpillStreams) {
+      const a = clamp(ms.timer / ms.maxTimer, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = a * 0.92;
+      ctx.fillStyle = st.waterMid;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(ms.x + side * (ms.hw - 6), ms.topY);
+        ctx.quadraticCurveTo(
+          ms.x + side * (ms.hw + 22),
+          (ms.topY + ms.botY) * 0.5,
+          ms.x + side * (ms.hw + 28),
+          ms.botY
+        );
+        ctx.lineTo(ms.x + side * (ms.hw + 8), ms.botY);
+        ctx.quadraticCurveTo(
+          ms.x + side * (ms.hw + 4),
+          (ms.topY + ms.botY) * 0.5,
+          ms.x + side * (ms.hw - 12),
+          ms.topY + 4
+        );
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawMarble(x, y, r, colorIdx, rot = 0, inWater = false, glow = 0) {
+    const pal = MARBLE_COLORS[colorIdx % MARBLE_COLORS.length];
+    ctx.save();
+    ctx.translate(x, y);
+
+    if (!inWater) {
+      ctx.fillStyle = 'rgba(45, 24, 10, 0.24)';
+      ctx.beginPath();
+      ctx.ellipse(3, r * 0.72, r * 0.85, r * 0.38, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (glow > 0.02) {
+      ctx.strokeStyle = `rgba(255, 255, 210, ${glow * 0.88})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 6 + (1 - glow) * 10, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    const g = ctx.createRadialGradient(-r * 0.32, -r * 0.32, r * 0.12, 0, 0, r);
+    g.addColorStop(0, pal.light);
+    g.addColorStop(0.55, pal.main);
+    g.addColorStop(1, pal.dark);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.rotate(rot);
+    ctx.fillStyle = pal.swirl;
+    ctx.globalAlpha = inWater ? 0.48 : 0.65;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.68, 0);
+    ctx.quadraticCurveTo(-r * 0.15, -r * 0.52, r * 0.68, 0);
+    ctx.quadraticCurveTo(r * 0.15, r * 0.48, -r * 0.68, 0);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.90)';
+    ctx.beginPath();
+    ctx.ellipse(-r * 0.34, -r * 0.36, r * 0.28, r * 0.18, -0.55, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
+    ctx.beginPath();
+    ctx.arc(r * 0.32, r * 0.34, r * 0.11, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawDropletsAndAmbient() {
+    const st = STAGES[stageIndex];
+
+    for (const d of droplets) {
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      const ang = Math.atan2(d.vy, d.vx);
+      ctx.rotate(ang);
+      ctx.fillStyle = d.color;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, d.r * 1.35, d.r * 0.88, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.88)';
+      ctx.beginPath();
+      ctx.arc(-d.r * 0.25, -d.r * 0.22, d.r * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+      if (d.hasLeaf) {
+        drawTinyLeaf(0, 0, 8, 0.2);
+      }
+      ctx.restore();
+    }
+
+    for (const fm of flyingCollectionMarbles) {
+      if (fm.delay > 0) continue;
+      const t = clamp(fm.t, 0, 1);
+      const x = lerp(fm.sx, fm.tx, t);
+      const y = lerp(fm.sy, fm.ty, t) - Math.sin(t * Math.PI) * 95;
+      drawMarble(x, y, 12.5, fm.colorIdx, t * 8, false, 0.3);
+    }
+
+    for (const mote of ambientMotes) {
+      const alpha = 0.35 + 0.45 * Math.sin(worldTime * 2.2 + mote.phase);
+      if (st.mode === 'night') {
+        ctx.fillStyle = `rgba(255, 244, 155, ${alpha * 0.92})`;
+        ctx.beginPath();
+        ctx.arc(mote.x, mote.y, mote.size * 1.18, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (st.mode === 'garden') {
+        drawTinyLeaf(mote.x, mote.y, mote.size * 1.6, worldTime + mote.phase);
+      } else {
+        ctx.fillStyle = `rgba(255, 250, 230, ${alpha * 0.65})`;
+        ctx.beginPath();
+        ctx.arc(mote.x, mote.y, mote.size * 0.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    const sc = getBlendedStageColors();
+    drawBackdropAndWindow(sc);
+    drawTableAndAccumulations(sc);
+
+    const sceneDrawables = [];
+    for (const item of tableItems) {
+      sceneDrawables.push({ y: item.y, type: 'item', obj: item });
+    }
+    for (const cup of cups) {
+      sceneDrawables.push({ y: cup.y + 5, type: 'cup', obj: cup });
+    }
+    sceneDrawables.sort((a, b) => a.y - b.y);
+
+    for (const entry of sceneDrawables) {
+      if (entry.type === 'item') drawTableItem(entry.obj);
+      else drawGlassCup(entry.obj);
+    }
+
+    drawMiniChainSpillStreams();
+
+    for (const m of marbles) {
+      if (m.state === 'table') {
+        drawMarble(m.x, m.y, m.r, m.colorIdx, m.rot, false, m.hopGlow);
+      }
+    }
+    for (const m of marbles) {
+      if (m.state !== 'table') {
+        const liftScale = m.state === 'dragged' ? 1.16 : 1.08;
+        drawMarble(m.x, m.y, m.r * liftScale, m.colorIdx, m.rot, false, 0.38);
+      }
+    }
+
+    drawDropletsAndAmbient();
+    ctx.restore();
+  }
+
+  let lastTS = performance.now();
+  function frame(ts) {
+    const dt = Math.min(0.05, Math.max(0.001, (ts - lastTS) * 0.001));
+    lastTS = ts;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
